@@ -8,7 +8,8 @@ export type ViewName = 'front' | 'angle' | 'orbit';
 
 const FILL = 0.85;
 const TWEEN_MS = 400;
-const ACCENT = 0x2f7df6;
+/** Same as --accent in styles.css. */
+const ACCENT = 0x8f5530;
 
 interface Entry { group: THREE.Group; sig: string; spec: FrameSpec; dims: FrameDims }
 
