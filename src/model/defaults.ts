@@ -19,14 +19,14 @@ export const MAT_THICKNESS: Preset<number>[] = [
   { label: '8-ply (0.11")', value: 0.11 },
 ];
 export const GLASS_THICKNESS: Preset<number>[] = [
-  { label: 'Standard glass (0.09")', value: 0.09 },
-  { label: 'Acrylic 1/8" (0.125")', value: 0.125 },
-  { label: 'Thin acrylic (0.06")', value: 0.06 },
+  { label: '2 mm (0.079")', value: 0.079 },
+  { label: '3/32" (0.09")', value: 0.09 },
+  { label: '1/8" (0.125")', value: 0.125 },
+  { label: 'Acrylic 1/8" (0.118")', value: 0.118 },
 ];
 export const BACKING_THICKNESS: Preset<number>[] = [
   { label: '1/8" hardboard (0.125")', value: 0.125 },
   { label: '3/16" foam core (0.1875")', value: 0.1875 },
-  { label: '1/4" plywood (0.25")', value: 0.25 },
 ];
 export const WOOD_TONES: Preset<string>[] = [
   { label: 'Walnut', value: '#5b3a29' },
