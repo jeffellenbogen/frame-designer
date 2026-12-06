@@ -97,6 +97,29 @@ function sec(title: string, ...kids: Node[]): HTMLElement {
   return s;
 }
 
+/** Design warnings at the top of the sheet; any error gets a prominent "do not cut" block. */
+function designWarnings(dims: FrameDims): HTMLElement {
+  const root = el('div', 'sheet-design');
+  const errors = dims.warnings.filter((w) => w.level === 'error');
+  const warns = dims.warnings.filter((w) => w.level !== 'error');
+  if (errors.length) {
+    const block = el('div', 'sheet-errors');
+    block.setAttribute('role', 'alert');
+    const ul = el('ul', 'sheet-list');
+    errors.forEach((w) => ul.append(el('li', '', w.message)));
+    block.append(el('p', 'sheet-errors-title', 'Do not cut: this design has errors'), ul);
+    root.append(block);
+  }
+  if (warns.length) {
+    const block = el('div', 'sheet-design-warnings');
+    const ul = el('ul', 'sheet-list');
+    warns.forEach((w) => ul.append(el('li', '', w.message)));
+    block.append(el('p', 'sheet-design-warnings-title', 'Design warnings'), ul);
+    root.append(block);
+  }
+  return root;
+}
+
 function roughStockBody(project: Project, cut: CutList, lumber: LumberPlan): HTMLElement {
   const root = el('div', 'sheet-s1-body');
   const verdict = el('p', `sheet-verdict ${lumber.enough ? 'ok' : 'short'}`, lumber.enough ? 'Enough lumber' : 'Not enough lumber');
@@ -204,6 +227,9 @@ export function renderShopSheet(project: Project, frame: FrameSpec, dims: FrameD
   head.dataset.region = 'head';
   head.append(el('h1', '', `Shop sheet: ${frame.name || 'Untitled'}`), el('p', 'sheet-sub', project.name));
 
+  const design = designWarnings(dims);
+  design.dataset.region = 'design';
+
   const s1 = el('section', 'sheet-section');
   s1.append(el('h2', '', '1 Rough stock'));
   const slot = el('div', 'sheet-form-slot');
@@ -219,7 +245,7 @@ export function renderShopSheet(project: Project, frame: FrameSpec, dims: FrameD
   const foot = el('footer', 'sheet-foot');
   foot.dataset.region = 'foot';
   foot.append(el('span', '', `${project.name} · ${frame.name || 'Untitled'} · ${new Date().toLocaleDateString()} · Frame Designer v${APP_VERSION}`));
-  root.append(head, s1, rest, foot);
+  root.append(head, design, s1, rest, foot);
   return root;
 }
 

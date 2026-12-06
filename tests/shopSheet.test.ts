@@ -30,6 +30,30 @@ describe('shop sheet', () => {
     }
   });
 
+  it('blocks cutting when the design has errors and lists every warning', () => {
+    const { project, frame } = setup();
+    frame.moulding.rabbetWidth = 1.5; // as wide as the face: error
+    frame.moulding.rabbetDepth = 0.25; // shallower than the stack: warning
+    const dims = computeFrame(frame);
+    const cut = computeCutList(frame, dims, project.allowances, project.sticks);
+    const lumber = planLumber(cut, project.boards, project.allowances, project.orientation, project.sticks);
+    const sheet = renderShopSheet(project, frame, dims, cut, lumber);
+    const block = sheet.querySelector('.sheet-errors')!;
+    expect(block).not.toBeNull();
+    expect(block.textContent).toContain('Do not cut: this design has errors');
+    expect(block.textContent).toContain('rabbet width');
+    const warnings = sheet.querySelector('.sheet-design-warnings')!;
+    expect(warnings.textContent).toContain('deeper than the rabbet');
+    // the warnings come before section 1
+    const s1 = [...sheet.querySelectorAll('h2')].find((h) => h.textContent === '1 Rough stock')!;
+    expect(block.compareDocumentPosition(s1) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('has no error block for a sound design', () => {
+    const { project, frame, dims, cut, lumber } = setup();
+    expect(renderShopSheet(project, frame, dims, cut, lumber).querySelector('.sheet-errors')).toBeNull();
+  });
+
   it('says so when lumber is short', () => {
     const { project, frame, dims, cut, lumber } = setup(false);
     const text = renderShopSheet(project, frame, dims, cut, lumber).textContent ?? '';
