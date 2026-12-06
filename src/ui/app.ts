@@ -1,5 +1,5 @@
 import type { FrameDims, FrameSpec, Project, ProjectMode } from '../model/types';
-import { defaultFrame, defaultProject } from '../model/defaults';
+import { defaultFrame } from '../model/defaults';
 import { createStore } from '../model/store';
 import { computeFrame } from '../calc/frameGeometry';
 import { clampPlacement } from '../scene/placement';
@@ -10,11 +10,11 @@ import { formatSize } from '../units';
 import { button, el, inchField, section, swatchField } from './fields';
 import { renderFrameForm, type FrameForm } from './frameForm';
 import { renderDerived, renderWarnings } from './derivedPanel';
-import { downloadFile, openProjectsDialog, safeFilename, type Store } from './projectList';
+import {
+  NEW_NAME, downloadFile, initialProject, isUsableProject, newProject, openProjectsDialog, rememberLast, safeFilename,
+} from './projectList';
 
-const LAST_KEY = 'fd:last';
 const SAVE_MS = 500;
-const NEW_NAME = 'Untitled frame';
 const QUOTA_MSG = "Couldn't save to this browser (storage full). Export the project to keep a copy.";
 const WALL_COLORS = [
   { label: 'Warm white', value: '#ece8e1' },
@@ -27,25 +27,6 @@ const WALL_COLORS = [
 
 /** Placeholder until the shop sheet (Task 9) exists. */
 function openShopSheet(): void {}
-
-function newProject(mode: ProjectMode): Project {
-  const p = defaultProject(mode);
-  p.name = NEW_NAME;
-  return p;
-}
-
-function initialProject(store: Store): Project {
-  const last = localStorage.getItem(LAST_KEY);
-  const fromLast = last ? store.load(last) : null;
-  if (fromLast) return fromLast;
-  for (const s of store.list()) {
-    const p = store.load(s.id);
-    if (p) return p;
-  }
-  const p = newProject('wall');
-  store.save(p);
-  return p;
-}
 
 /** Segmented button group; `set` marks the active value. */
 function segmented<T extends string>(items: { label: string; value: T; disabled?: string }[], onPick: (v: T) => void): { el: HTMLElement; set: (v: T) => void } {
@@ -120,7 +101,7 @@ export function mountApp(root: HTMLElement): void {
       currentDeleted: () => {
         clearTimeout(saveTimer);
         saveTimer = undefined;
-        const next = store.list().map(s => store.load(s.id)).find((p): p is Project => !!p);
+        const next = store.list().map(s => store.load(s.id)).find((p): p is Project => !!p && isUsableProject(p));
         openProject(next ?? newProject('wall'));
         flushSave();
       },
@@ -233,15 +214,28 @@ export function mountApp(root: HTMLElement): void {
     saveTimer = undefined;
     const r = store.save(project);
     if (r.ok) { banner.hidden = true; return; }
-    bannerText.textContent = r.reason === 'quota' ? QUOTA_MSG : "Couldn't save to this browser. Export the project to keep a copy.";
+    showBanner(r.reason === 'quota' ? QUOTA_MSG : "Couldn't save to this browser. Export the project to keep a copy.");
+  }
+
+  function showBanner(text: string): void {
+    bannerText.textContent = text;
     banner.hidden = false;
   }
 
+  /** Switch projects; a damaged project is refused and the current one stays open. */
   function openProject(p: Project): void {
     if (saveTimer !== undefined) flushSave();
-    project = p;
-    localStorage.setItem(LAST_KEY, p.id);
-    rebuild();
+    const prev = project;
+    if (!isUsableProject(p)) { showBanner("Couldn't open that project; its saved data is damaged."); return; }
+    try {
+      project = p;
+      rebuild();
+      rememberLast(p.id);
+    } catch {
+      project = prev;
+      rebuild();
+      showBanner("Couldn't open that project; its saved data is damaged.");
+    }
   }
 
   // ---------- left panel ----------
@@ -304,8 +298,8 @@ export function mountApp(root: HTMLElement): void {
     const w = project.wall;
     const row = el('div', 'field-row');
     row.append(
-      inchField('Width', w.width, n => { w.width = n; commit(); }, { commit: 'change' }),
-      inchField('Height', w.height, n => { w.height = n; commit(); }, { commit: 'change' }),
+      inchField('Width', w.width, n => { w.width = n; commit(); }, { commit: 'change', positive: true }),
+      inchField('Height', w.height, n => { w.height = n; commit(); }, { commit: 'change', positive: true }),
     );
     return section('Wall', row, swatchField('Color', WALL_COLORS, w.color, v => { w.color = v; commit(); }));
   }
@@ -336,6 +330,13 @@ export function mountApp(root: HTMLElement): void {
   }
 
   window.addEventListener('pagehide', () => { if (saveTimer !== undefined) flushSave(); });
-  localStorage.setItem(LAST_KEY, project.id);
-  rebuild();
+  rememberLast(project.id);
+  try {
+    rebuild();
+  } catch {
+    project = newProject('wall');
+    rememberLast(project.id);
+    rebuild();
+    showBanner("Couldn't open the last project; its saved data is damaged. Started a new one.");
+  }
 }

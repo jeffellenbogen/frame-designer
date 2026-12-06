@@ -57,8 +57,8 @@ function artworkSection(f: FrameSpec, onChange: () => void): HTMLElement {
   return section(
     'Artwork',
     pair(
-      inchField('Width', f.art.width, n => { f.art.width = n; onChange(); }),
-      inchField('Height', f.art.height, n => { f.art.height = n; onChange(); }),
+      inchField('Width', f.art.width, n => { f.art.width = n; onChange(); }, { positive: true }),
+      inchField('Height', f.art.height, n => { f.art.height = n; onChange(); }, { positive: true }),
     ),
     inchField('Thickness', f.art.thickness, n => { f.art.thickness = n; onChange(); }),
     thumb, actions, status,
@@ -98,13 +98,14 @@ function glassSection(f: FrameSpec, onChange: () => void): HTMLElement {
   );
 }
 
-function mouldingSection(f: FrameSpec, dims: FrameDims, onChange: () => void): { el: HTMLElement; depth: HTMLElement } {
+function mouldingSection(f: FrameSpec, dims: () => FrameDims, onChange: () => void): { el: HTMLElement; depth: HTMLElement } {
   const mo = f.moulding;
-  const depthField = inchField('Rabbet depth', mo.rabbetDepth ?? dims.rabbetDepth, n => { mo.rabbetDepth = n; onChange(); });
+  const depthField = inchField('Rabbet depth', mo.rabbetDepth ?? dims().rabbetDepth, n => { mo.rabbetDepth = n; onChange(); });
   setFieldDisabled(depthField, mo.rabbetDepth === null);
   const auto = checkField('Auto', mo.rabbetDepth === null, v => {
     // Turning Auto off starts from the current automatic depth.
-    mo.rabbetDepth = v ? null : dims.rabbetDepth;
+    mo.rabbetDepth = v ? null : dims().rabbetDepth;
+    if (mo.rabbetDepth !== null) setFieldValue(depthField, mo.rabbetDepth);
     setFieldDisabled(depthField, v);
     onChange();
   });
@@ -114,8 +115,8 @@ function mouldingSection(f: FrameSpec, dims: FrameDims, onChange: () => void): {
   const s = section(
     'Moulding',
     pair(
-      inchField('Face width', mo.faceWidth, n => { mo.faceWidth = n; onChange(); }),
-      inchField('Depth', mo.depth, n => { mo.depth = n; onChange(); }),
+      inchField('Face width', mo.faceWidth, n => { mo.faceWidth = n; onChange(); }, { positive: true }),
+      inchField('Depth', mo.depth, n => { mo.depth = n; onChange(); }, { positive: true }),
     ),
     inchField('Rabbet width', mo.rabbetWidth, n => { mo.rabbetWidth = n; onChange(); }),
     depthRow,
@@ -127,7 +128,8 @@ function mouldingSection(f: FrameSpec, dims: FrameDims, onChange: () => void): {
 /** The selected frame's parameter sections. Built once per selection; edits mutate `frame` and call onChange. */
 export function renderFrameForm(project: Project, frame: FrameSpec, dims: FrameDims, onChange: () => void): FrameForm {
   const root = el('div', 'frame-form');
-  const moulding = mouldingSection(frame, dims, onChange);
+  let current = dims; // latest dims from refresh(), so Auto-off starts from the depth on screen
+  const moulding = mouldingSection(frame, () => current, onChange);
   root.append(
     artworkSection(frame, onChange),
     matSection(frame, onChange),
@@ -150,6 +152,7 @@ export function renderFrameForm(project: Project, frame: FrameSpec, dims: FrameD
   return {
     el: root,
     refresh(d: FrameDims) {
+      current = d;
       if (frame.moulding.rabbetDepth === null) setFieldValue(moulding.depth, d.rabbetDepth);
       if (px) setFieldValue(px, frame.placement.x);
       if (py) setFieldValue(py, frame.placement.y);

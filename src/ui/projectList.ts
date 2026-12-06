@@ -1,5 +1,7 @@
 import type { Project, ProjectMode } from '../model/types';
+import { defaultProject } from '../model/defaults';
 import { createStore, exportProject, importProject } from '../model/store';
+import { computeFrame } from '../calc/frameGeometry';
 import { button, el } from './fields';
 
 export type Store = ReturnType<typeof createStore>;
@@ -17,7 +19,54 @@ export interface ProjectsDeps {
   currentDeleted: () => void;
 }
 
+const LAST_KEY = 'fd:last';
+export const NEW_NAME = 'Untitled frame';
+
 const MODE_LABEL: Record<ProjectMode, string> = { wall: 'Plain wall', frame: 'Frame only', room: 'Room photo' };
+
+const finite = (...xs: unknown[]) => xs.every(x => typeof x === 'number' && Number.isFinite(x));
+
+/**
+ * Deep check that a loaded or imported project can be shown: every frame computes to finite
+ * dimensions and has a finite placement, and the wall has a finite size. Never throws.
+ */
+export function isUsableProject(p: Project): boolean {
+  try {
+    if (!finite(p.wall.width, p.wall.height) || !Array.isArray(p.frames)) return false;
+    return p.frames.every(f => {
+      const d = computeFrame(f);
+      return finite(d.outer.width, d.outer.height, d.package.width, d.package.height, d.stack, d.rabbetDepth, d.frontLip)
+        && finite(f.placement.x, f.placement.y);
+    });
+  } catch {
+    return false;
+  }
+}
+
+export function newProject(mode: ProjectMode): Project {
+  const p = defaultProject(mode);
+  p.name = NEW_NAME;
+  return p;
+}
+
+/** Storage may be full or blocked; remembering the last project is best-effort. */
+export function rememberLast(id: string): void {
+  try { localStorage.setItem(LAST_KEY, id); } catch { /* ignore */ }
+}
+
+/** Last opened project, else the newest usable one, else a fresh one. Damaged saves are skipped. */
+export function initialProject(store: Store): Project {
+  let last: string | null = null;
+  try { last = localStorage.getItem(LAST_KEY); } catch { /* ignore */ }
+  const ids = [...(last ? [last] : []), ...store.list().map(s => s.id)];
+  for (const id of ids) {
+    const p = store.load(id);
+    if (p && isUsableProject(p)) return p;
+  }
+  const p = newProject('wall');
+  store.save(p);
+  return p;
+}
 
 export function downloadFile(filename: string, href: string): void {
   const a = el('a');
@@ -115,6 +164,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     if (!file) return;
     try {
       const p = importProject(await file.text());
+      if (!isUsableProject(p)) { say("That file isn't a valid frame project.", true); return; }
       const r = store.save(p);
       if (!r.ok) {
         say(r.reason === 'quota'

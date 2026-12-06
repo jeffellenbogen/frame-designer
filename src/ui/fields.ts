@@ -43,12 +43,13 @@ const isExact32 = (v: number) => Math.abs(v * 32 - Math.round(v * 32)) < 1e-6;
  * Inch input. Accepts fractions ("23 3/4", "23-3/4\"", "3/4", "1.5").
  * Invalid text marks the field `invalid` and never calls onValid, so the model keeps its last good value.
  * `commit: 'change'` waits for Enter or blur before calling onValid (for values that move other things).
+ * `positive: true` treats 0 as invalid (sizes that must be greater than zero).
  */
 export function inchField(
   label: string,
   value: number,
   onValid: (n: number) => void,
-  opts: { commit?: 'input' | 'change' } = {},
+  opts: { commit?: 'input' | 'change'; positive?: boolean } = {},
 ): HTMLElement {
   const { root, head, control } = shell(label);
   root.classList.add('field-inch');
@@ -73,16 +74,20 @@ export function inchField(
     else input.removeAttribute('aria-invalid');
   };
   show(value);
+  const parse = (): number | null => {
+    const n = parseInches(input.value);
+    return n === null || (opts.positive && n <= 0) ? null : n;
+  };
 
   input.addEventListener('input', () => {
-    const n = parseInches(input.value);
+    const n = parse();
     markInvalid(n === null);
     if (n === null || opts.commit === 'change') return;
     good = n;
     onValid(n);
   });
   input.addEventListener('change', () => {
-    const n = parseInches(input.value);
+    const n = parse();
     if (n === null || opts.commit !== 'change') return;
     good = n;
     onValid(n);

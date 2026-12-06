@@ -41,3 +41,21 @@ describe('inchField', () => {
     expect(onValid).toHaveBeenCalledWith(23.75);
   });
 });
+
+describe('inchField positive', () => {
+  it('rejects zero when positive is required', () => {
+    const onValid = vi.fn();
+    const f = inchField('Width', 16, onValid, { positive: true });
+    type(f, '0');
+    expect(f.classList.contains('invalid')).toBe(true);
+    expect(onValid).not.toHaveBeenCalled();
+  });
+
+  it('still accepts zero when positive is not required', () => {
+    const onValid = vi.fn();
+    const f = inchField('Overlap', 0.125, onValid);
+    type(f, '0');
+    expect(f.classList.contains('invalid')).toBe(false);
+    expect(onValid).toHaveBeenCalledWith(0);
+  });
+});
