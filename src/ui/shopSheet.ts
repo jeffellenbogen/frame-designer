@@ -158,8 +158,8 @@ function restSections(project: Project, frame: FrameSpec, dims: FrameDims, cut: 
   }
 
   const rabbet = sec('3 Rabbet (table saw)',
-    table(['Cut', 'Setup', 'Blade height', 'Fence to far side of blade'],
-      cut.rabbetCuts.map((c) => [`Cut ${c.step}`, c.setup, d(c.bladeHeight), d(c.fenceToFarSideOfBlade)])),
+    table(['Cut', 'Setup', 'Blade height', 'Fence to near side of blade'],
+      cut.rabbetCuts.map((c) => [`Cut ${c.step}`, c.setup, d(c.bladeHeight), d(c.fenceToNearSideOfBlade)])),
     el('p', 'sheet-note', 'Verify both settings on a test piece before cutting your stock.'));
 
   const miters = sec('4 Miters',

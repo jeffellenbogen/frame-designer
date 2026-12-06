@@ -68,7 +68,7 @@ describe('computeCutList', () => {
 
   it('gives rabbet cut settings', () => {
     const [a, b] = computeCutList(spec, dims, allow, 1).rabbetCuts;
-    expect(a).toEqual({ step: 1, setup: 'Face down, outer edge against fence', bladeHeight: 0.46875, fenceToFarSideOfBlade: 1.125 });
-    expect(b).toEqual({ step: 2, setup: 'On inner edge, front face against fence', bladeHeight: 0.375, fenceToFarSideOfBlade: 0.28125 });
+    expect(a).toEqual({ step: 1, setup: 'Back face down (front up), outer edge against fence', bladeHeight: 0.46875, fenceToNearSideOfBlade: 1.125 });
+    expect(b).toEqual({ step: 2, setup: 'On inner edge, front face against fence', bladeHeight: 0.375, fenceToNearSideOfBlade: 0.28125 });
   });
 });

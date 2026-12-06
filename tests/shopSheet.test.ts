@@ -22,6 +22,9 @@ describe('shop sheet', () => {
     for (const s of ['105 17/32"', '15/32"', '1 1/8"', '9/32"', '21 3/8"', '25 3/8"', 'Enough lumber', 'v0.1.0']) {
       expect(text).toContain(s);
     }
+    expect(text).toContain('Fence to near side of blade');
+    expect(text).not.toContain('far side');
+    expect(text).toContain('Back face down (front up), outer edge against fence');
     for (const h of ['1 Rough stock', '2 Milled stick', '3 Rabbet (table saw)', '4 Miters', '5 Package', '6 Summary']) {
       expect(text).toContain(h);
     }

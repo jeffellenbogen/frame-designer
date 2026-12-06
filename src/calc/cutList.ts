@@ -3,7 +3,8 @@ import type { FrameDims, FrameSpec, ShopAllowances } from '../model/types';
 export type PieceName = 'top' | 'right' | 'bottom' | 'left';
 export interface PieceCut { name: PieceName; longPoint: number; atRabbet: number; atSight: number }
 export interface StickPlan { pieces: PieceName[]; length: number }
-export interface RabbetCut { step: 1 | 2; setup: string; bladeHeight: number; fenceToFarSideOfBlade: number }
+/** The kept part runs between fence and blade, so the fence is set to the blade's near (fence-side) face. */
+export interface RabbetCut { step: 1 | 2; setup: string; bladeHeight: number; fenceToNearSideOfBlade: number }
 export interface CutList {
   faceWidth: number; depth: number;
   pieces: PieceCut[]; sticks: StickPlan[];
@@ -41,8 +42,8 @@ export function computeCutList(spec: FrameSpec, dims: FrameDims, allow: ShopAllo
     pieces,
     sticks: plans,
     rabbetCuts: [
-      { step: 1, setup: 'Face down, outer edge against fence', bladeHeight: dims.rabbetDepth, fenceToFarSideOfBlade: F - spec.moulding.rabbetWidth },
-      { step: 2, setup: 'On inner edge, front face against fence', bladeHeight: spec.moulding.rabbetWidth, fenceToFarSideOfBlade: spec.moulding.depth - dims.rabbetDepth },
+      { step: 1, setup: 'Back face down (front up), outer edge against fence', bladeHeight: dims.rabbetDepth, fenceToNearSideOfBlade: F - spec.moulding.rabbetWidth },
+      { step: 2, setup: 'On inner edge, front face against fence', bladeHeight: spec.moulding.rabbetWidth, fenceToNearSideOfBlade: spec.moulding.depth - dims.rabbetDepth },
     ],
   };
 }
