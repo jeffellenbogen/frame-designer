@@ -23,49 +23,49 @@ export function createStore(storage: Storage) {
   }
 
   function load(id: string): Project | null {
-      const raw = storage.getItem(projectKey(id));
-      if (raw === null) return null;
-      try {
-        return JSON.parse(raw) as Project;
-      } catch {
-        return null;
-      }
+    const raw = storage.getItem(projectKey(id));
+    if (raw === null) return null;
+    try {
+      return JSON.parse(raw) as Project;
+    } catch {
+      return null;
+    }
   }
 
   function save(p: Project): SaveResult {
-      p.updatedAt = new Date().toISOString();
-      try {
-        // Project first: a failed write leaves the old copy and index intact.
-        storage.setItem(projectKey(p.id), JSON.stringify(p));
-        const summary: ProjectSummary = { id: p.id, name: p.name, mode: p.mode, updatedAt: p.updatedAt };
-        const index = [summary, ...readIndex().filter((s) => s.id !== p.id)];
-        storage.setItem(INDEX_KEY, JSON.stringify(index));
-        return { ok: true };
-      } catch (e) {
-        return { ok: false, reason: isQuota(e) ? 'quota' : 'unknown' };
-      }
+    p.updatedAt = new Date().toISOString();
+    try {
+      // Project first: a failed write leaves the old copy and index intact.
+      storage.setItem(projectKey(p.id), JSON.stringify(p));
+      const summary: ProjectSummary = { id: p.id, name: p.name, mode: p.mode, updatedAt: p.updatedAt };
+      const index = [summary, ...readIndex().filter((s) => s.id !== p.id)];
+      storage.setItem(INDEX_KEY, JSON.stringify(index));
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, reason: isQuota(e) ? 'quota' : 'unknown' };
+    }
   }
 
   function remove(id: string): void {
-      storage.removeItem(projectKey(id));
-      storage.setItem(INDEX_KEY, JSON.stringify(readIndex().filter((s) => s.id !== id)));
+    storage.removeItem(projectKey(id));
+    storage.setItem(INDEX_KEY, JSON.stringify(readIndex().filter((s) => s.id !== id)));
   }
 
   function duplicate(id: string): Project {
-      const src = load(id);
-      if (!src) throw new Error('Project not found');
-      const copy: Project = { ...structuredClone(src), id: crypto.randomUUID(), name: src.name + ' (copy)' };
-      const now = new Date().toISOString();
-      copy.createdAt = now;
-      const r = save(copy);
-      if (!r.ok) {
-        throw new Error(
-          r.reason === 'quota'
-            ? "Couldn't duplicate: browser storage is full. Export the project to keep a copy."
-            : "Couldn't duplicate the project.",
-        );
-      }
-      return copy;
+    const src = load(id);
+    if (!src) throw new Error('Project not found');
+    const copy: Project = { ...structuredClone(src), id: crypto.randomUUID(), name: src.name + ' (copy)' };
+    const now = new Date().toISOString();
+    copy.createdAt = now;
+    const r = save(copy);
+    if (!r.ok) {
+      throw new Error(
+        r.reason === 'quota'
+          ? "Couldn't duplicate: browser storage is full. Export the project to keep a copy."
+          : "Couldn't duplicate the project.",
+      );
+    }
+    return copy;
   }
 
   return { list: readIndex, load, save, remove, duplicate };
