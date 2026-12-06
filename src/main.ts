@@ -1,4 +1,4 @@
-import { APP_VERSION } from './version';
+import { mountApp } from './ui/app';
 
-const app = document.getElementById('app');
-if (app) app.innerHTML = `<h1>Frame Designer v${APP_VERSION}</h1>`;
+const root = document.getElementById('app');
+if (root) mountApp(root);
