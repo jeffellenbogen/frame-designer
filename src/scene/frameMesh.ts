@@ -64,7 +64,7 @@ function lighten(color: string): THREE.Color {
 }
 
 function buildMat(spec: FrameSpec, dims: FrameDims, zFront: number): THREE.Mesh {
-  const pw = dims.package.width, ph = dims.package.height, t = spec.mat.thickness;
+  const pw = dims.package.width, ph = dims.package.height, t = dims.layers.mat ?? 0;
   const off = dims.matWindowOffset!, win = dims.matWindow!;
   const x0 = -pw / 2 + off.left, x1 = x0 + win.width;
   const y1 = ph / 2 - off.top, y0 = y1 - win.height;
@@ -99,17 +99,36 @@ function buildMat(spec: FrameSpec, dims: FrameDims, zFront: number): THREE.Mesh 
   return slab;
 }
 
+const textureCache = new Map<string, THREE.Texture>();
+
+/** Loads once per data URL; the cache owns the texture, so it survives rebuilds and disposeFrameGroup. */
+export function getArtTexture(dataUrl: string): THREE.Texture {
+  let tex = textureCache.get(dataUrl);
+  if (!tex) {
+    tex = new THREE.TextureLoader().load(dataUrl, t => { t.needsUpdate = true; });
+    tex.colorSpace = THREE.SRGBColorSpace;
+    textureCache.set(dataUrl, tex);
+  }
+  return tex;
+}
+
+/** Disposes geometries and materials in the group (not cached art textures). */
+export function disposeFrameGroup(group: THREE.Object3D): void {
+  group.traverse(o => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.geometry.dispose();
+    for (const mat of Array.isArray(m.material) ? m.material : [m.material]) mat.dispose();
+  });
+}
+
 function buildArt(spec: FrameSpec, dims: FrameDims, zCenter: number): THREE.Mesh {
   const w = spec.mat.enabled ? spec.art.width : dims.package.width;
   const h = spec.mat.enabled ? spec.art.height : dims.package.height;
   const material = new THREE.MeshStandardMaterial({ color: PLACEHOLDER_ART, roughness: 0.9 });
   if (spec.art.imageDataUrl) {
-    new THREE.TextureLoader().load(spec.art.imageDataUrl, tex => {
-      tex.colorSpace = THREE.SRGBColorSpace;
-      material.map = tex;
-      material.color.set('#ffffff');
-      material.needsUpdate = true;
-    });
+    material.map = getArtTexture(spec.art.imageDataUrl);
+    material.color.set('#ffffff');
   }
   const m = shadowed(new THREE.Mesh(new THREE.PlaneGeometry(w, h), material));
   m.name = 'art';
@@ -150,7 +169,7 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
 
   let z = rd;
   if (present[0]) {
-    const t = spec.glass.thickness;
+    const t = dims.layers.glass ?? 0;
     const glassMat = new THREE.MeshPhysicalMaterial({
       color: '#ffffff', transmission: 0.9, roughness: 0.05, transparent: true, opacity: 0.25, thickness: t,
     });
@@ -163,13 +182,13 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
     const mat = buildMat(spec, dims, z);
     mat.position.z += offsets[1];
     group.add(mat);
-    z -= spec.mat.thickness;
+    z -= dims.layers.mat ?? 0;
   }
-  const art = buildArt(spec, dims, z - spec.art.thickness / 2);
+  const art = buildArt(spec, dims, z - dims.layers.art / 2);
   art.position.z += offsets[2];
   group.add(art);
-  z -= spec.art.thickness;
-  const backing = box('backing', pw, ph, spec.backing.thickness, z,
+  z -= dims.layers.art;
+  const backing = box('backing', pw, ph, dims.layers.backing, z,
     new THREE.MeshStandardMaterial({ color: '#8a6f4e', roughness: 0.9 }), true);
   group.add(backing);
   return group;

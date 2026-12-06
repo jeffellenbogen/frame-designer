@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
-import { buildMiteredBar, mouldingProfile, buildFrameGroup } from '../src/scene/frameMesh';
+import { vi } from 'vitest';
+import { buildMiteredBar, mouldingProfile, buildFrameGroup, disposeFrameGroup, getArtTexture } from '../src/scene/frameMesh';
 import { defaultFrame } from '../src/model/defaults';
 import { computeFrame } from '../src/calc/frameGeometry';
 
@@ -67,6 +68,7 @@ describe('buildFrameGroup', () => {
     }
     const box = new THREE.Box3().setFromObject(g.getObjectByName('glass')!);
     expect(box.max.z).toBeCloseTo(0.46875, 5);
+    expect(new THREE.Box3().setFromObject(g.getObjectByName('backing')!).min.z).toBeGreaterThanOrEqual(0);
   });
 
   it('omits disabled layers', () => {
@@ -87,5 +89,28 @@ describe('buildFrameGroup', () => {
     const g = build(f => { f.moulding.rabbetWidth = 1.5; f.moulding.rabbetDepth = 0.75; });
     const box = new THREE.Box3().setFromObject(g);
     for (const v of [...box.min.toArray(), ...box.max.toArray()]) expect(Number.isFinite(v)).toBe(true);
+  });
+});
+
+describe('texture cache and disposal', () => {
+  const url = 'data:image/png;base64,AAAA';
+  const withArt = (f: ReturnType<typeof defaultFrame>) => { f.art.imageDataUrl = url; };
+
+  it('reuses the same Texture across builds', () => {
+    const a = build(withArt).getObjectByName('art') as THREE.Mesh;
+    const b = build(withArt).getObjectByName('art') as THREE.Mesh;
+    const ta = (a.material as THREE.MeshStandardMaterial).map;
+    expect(ta).toBeTruthy();
+    expect(ta).toBe((b.material as THREE.MeshStandardMaterial).map);
+  });
+
+  it('disposes geometries but not cached textures', () => {
+    const g = build(withArt);
+    const bar = g.getObjectByName('bar-top') as THREE.Mesh;
+    const geoSpy = vi.spyOn(bar.geometry, 'dispose');
+    const texSpy = vi.spyOn(getArtTexture(url), 'dispose');
+    disposeFrameGroup(g);
+    expect(geoSpy).toHaveBeenCalled();
+    expect(texSpy).not.toHaveBeenCalled();
   });
 });
