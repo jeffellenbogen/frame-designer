@@ -9,6 +9,7 @@ import { APP_VERSION } from '../version';
 import { formatSize } from '../units';
 import { button, el, inchField, section, swatchField } from './fields';
 import { renderFrameForm, type FrameForm } from './frameForm';
+import { openShopSheetView } from './shopSheet';
 import { renderDerived, renderWarnings } from './derivedPanel';
 import {
   NEW_NAME, downloadFile, initialProject, isUsableProject, newProject, openProjectsDialog, rememberLast, safeFilename,
@@ -24,9 +25,6 @@ const WALL_COLORS = [
   { label: 'Slate', value: '#6f7780' },
   { label: 'Charcoal', value: '#3b3a38' },
 ];
-
-/** Placeholder until the shop sheet (Task 9) exists. */
-function openShopSheet(): void {}
 
 /** Segmented button group; `set` marks the active value. */
 function segmented<T extends string>(items: { label: string; value: T; disabled?: string }[], onPick: (v: T) => void): { el: HTMLElement; set: (v: T) => void } {
@@ -196,6 +194,12 @@ export function mountApp(root: HTMLElement): void {
     stageHint.textContent = project.mode === 'frame'
       ? 'Frame only · true scale'
       : `Wall ${formatSize(project.wall)} · drag a frame to move it`;
+  }
+
+  function openShopSheet(): void {
+    const frame = selected();
+    if (!frame) { showBanner('Add and select a frame to open its shop sheet.'); return; }
+    openShopSheetView({ project, frame, onChange: scheduleSave });
   }
 
   function commit(): void {

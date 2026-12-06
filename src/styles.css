@@ -364,3 +364,41 @@ body {
 .project-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-meta { font-size: 12.5px; color: var(--muted); }
 .project-actions { display: flex; gap: 4px; flex-shrink: 0; }
+
+/* ---------- shop sheet ---------- */
+.shop-sheet-overlay { position: fixed; inset: 0; z-index: 50; background: var(--bg); overflow-y: auto; }
+.sheet-bar { position: sticky; top: 0; display: flex; gap: 8px; justify-content: flex-end; padding: 10px 16px; background: var(--card); border-bottom: 1px solid var(--line); z-index: 1; }
+.sheet-page { padding: 24px 16px 48px; }
+.shop-sheet { max-width: 8.5in; margin: 0 auto; padding: .6in; background: #fff; color: #000; box-shadow: 0 1px 8px rgba(0, 0, 0, .15); font-size: 13px; }
+.shop-sheet h1 { font-size: 22px; margin: 0; }
+.shop-sheet h2 { font-size: 16px; margin: 22px 0 8px; padding-bottom: 3px; border-bottom: 2px solid #000; }
+.shop-sheet h3 { font-size: 13px; margin: 12px 0 4px; }
+.sheet-sub { margin: 2px 0 0; color: #444; }
+.sheet-section, .board-figure, .sheet-table { break-inside: avoid; }
+.sheet-table { border-collapse: collapse; width: 100%; margin: 6px 0; font-variant-numeric: tabular-nums; }
+.sheet-table th, .sheet-table td { border: 1px solid #888; padding: 3px 8px; text-align: left; }
+.sheet-table thead th { background: #eee; }
+.sheet-kv th { width: 40%; font-weight: 600; }
+.sheet-verdict { font-size: 16px; font-weight: 700; margin: 8px 0; }
+.sheet-verdict.short { color: #b42318; }
+.sheet-note { margin: 6px 0; }
+.sheet-list { margin: 6px 0; padding-left: 20px; }
+.board-figure { margin: 10px 0; }
+.board-figure figcaption { font-size: 12px; margin-bottom: 3px; }
+.board-svg svg { width: 100%; height: auto; display: block; }
+.sheet-form-slot { margin-bottom: 10px; }
+.sheet-foot { margin-top: 28px; padding-top: 6px; border-top: 1px solid #000; font-size: 11px; color: #333; }
+
+@media print {
+  body > *:not(.shop-sheet-overlay) { display: none !important; }
+  html, body { height: auto; background: #fff; }
+  .shop-sheet-overlay { position: static; overflow: visible; background: #fff; }
+  .sheet-bar, .sheet-form-slot .btn, .sheet-form-slot summary::marker { display: none !important; }
+  .sheet-page { padding: 0; }
+  .shop-sheet { max-width: none; padding: 0; box-shadow: none; }
+  .sheet-form-slot details > .section-body { display: block; }
+  .sheet-form-slot .field-head, .sheet-form-slot .field-label { color: #000; }
+  .sheet-form-slot input, .sheet-form-slot select { border: none; background: none; color: #000; padding: 0; appearance: none; }
+  .sheet-form-slot .board-card { border: 1px solid #888; break-inside: avoid; }
+  .sheet-verdict.short { color: #000; }
+}
