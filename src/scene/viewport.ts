@@ -65,7 +65,7 @@ export class Viewport {
     // Logarithmic depth: the wall view puts the camera hundreds of inches from layers a few thousandths apart.
     this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, logarithmicDepthBuffer: true });
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap is gone in this three.js and only logs a warning
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     container.appendChild(this.renderer.domElement);
 
@@ -151,9 +151,15 @@ export class Viewport {
     }
   }
 
+  /** The picture as a PNG data URL, without the selection outline (it is a UI marker, not part of the design). */
   exportPng(): string {
+    const shown = this.outline.visible;
+    this.outline.visible = false;
     this.renderer.render(this.scene, this.camera);
-    return this.renderer.domElement.toDataURL('image/png');
+    const url = this.renderer.domElement.toDataURL('image/png');
+    this.outline.visible = shown;
+    this.renderer.render(this.scene, this.camera);
+    return url;
   }
 
   dispose(): void {

@@ -33,6 +33,18 @@ describe('shop sheet', () => {
     expect(text).toContain('Not enough lumber');
   });
 
+  it('names a single board by its label and copies by number', () => {
+    const one = setup();
+    const rows = (el: HTMLElement) => [...el.querySelectorAll('.sheet-rest tbody tr th, .sheet-s1-body tbody tr th')].map((t) => t.textContent);
+    const sheet1 = renderShopSheet(one.project, one.frame, one.dims, one.cut, one.lumber);
+    expect(rows(sheet1)).toContain('Maple');
+    expect(rows(sheet1)).not.toContain('Maple 1');
+    const two = setup();
+    two.project.boards[0].count = 2;
+    const sheet2 = renderShopSheet(two.project, two.frame, two.dims, two.cut, planLumber(two.cut, two.project.boards, two.project.allowances, 'auto', 1));
+    expect(rows(sheet2)).toContain('Maple #1');
+  });
+
   it('draws four labeled pieces per stick set', () => {
     const { project, cut, lumber } = setup();
     const svg = boardDiagramSvg(project.boards[0], 0, lumber, project.allowances, cut);

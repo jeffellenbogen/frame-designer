@@ -10,6 +10,9 @@ import { renderLumberForm } from './lumberForm';
 const f = (x: number) => formatInches(x, { decimal: true });
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** "Walnut" for a single board, "Walnut #2" when the entry has several copies. */
+const boardName = (b: Board | undefined, copy: number) =>
+  !b ? `Board #${copy + 1}` : b.count > 1 ? `${b.label} #${copy + 1}` : b.label;
 const VIEW_W = 700;
 const PAD = 4;
 
@@ -129,7 +132,7 @@ function roughStockBody(project: Project, cut: CutList, lumber: LumberPlan): HTM
     if (lumber.leftovers.length) {
       const rows = lumber.leftovers.map((l) => {
         const b = project.boards.find((x) => x.id === l.boardId);
-        return [`${b?.label ?? 'Board'} ${l.boardCopy + 1}`, f(Math.max(0, l.widthLeft)), l.stripLengthLeft.map((x) => f(x)).join(', ')];
+        return [boardName(b, l.boardCopy), f(Math.max(0, l.widthLeft)), l.stripLengthLeft.map((x) => f(x)).join(', ')];
       });
       root.append(el('h3', '', 'Leftovers'), table(['Board', 'Width left', 'Length left per strip'], rows));
     }
@@ -149,7 +152,7 @@ function restSections(project: Project, frame: FrameSpec, dims: FrameDims, cut: 
   if (lumber.sticks.length) {
     milled.append(el('h3', '', 'As planned from your boards'),
       table(['Board', 'Strip', 'Final length', 'Rough length', 'Pieces'], lumber.sticks.map((s) => [
-        `${project.boards.find((b) => b.id === s.boardId)?.label ?? 'Board'} ${s.boardCopy + 1}`,
+        boardName(project.boards.find((b) => b.id === s.boardId), s.boardCopy),
         String(s.strip + 1), d(s.finalLength), d(s.roughLength), s.pieces.map(cap).join(', '),
       ])));
   }
