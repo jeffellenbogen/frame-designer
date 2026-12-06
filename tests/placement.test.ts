@@ -14,6 +14,12 @@ describe('clampPlacement', () => {
   it('clamps past the top', () => {
     expect(clampPlacement({ x: 60, y: 95 }, outer, wall).y).toBeCloseTo(82.125);
   });
+  it('clamps past the right edge', () => {
+    expect(clampPlacement({ x: 118, y: 57 }, outer, wall).x).toBeCloseTo(108.125);
+  });
+  it('clamps past the bottom', () => {
+    expect(clampPlacement({ x: 60, y: 2 }, outer, wall).y).toBeCloseTo(13.875);
+  });
   it('centers a frame wider than the wall', () => {
     expect(clampPlacement({ x: 10, y: 57 }, { width: 130, height: 20 }, wall).x).toBe(60);
   });

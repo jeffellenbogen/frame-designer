@@ -102,8 +102,7 @@ export class Viewport {
       const dims = dimsById.get(spec.id);
       if (!dims) continue;
       keep.add(spec.id);
-      const { placement: _p, ...rest } = spec;
-      const sig = JSON.stringify([rest, dims.outer]);
+      const sig = JSON.stringify([{ ...spec, placement: null }, dims.outer]);
       let e = this.entries.get(spec.id);
       if (!e || e.sig !== sig) {
         if (e) { this.scene.remove(e.group); disposeFrameGroup(e.group); }
@@ -135,8 +134,8 @@ export class Viewport {
     const dist = this.fitDistance(w, h);
     const toPos = center.clone().addScaledVector(dir, dist);
     if (v === 'orbit') {
-      // keep the current camera; just make sure the orbit target is the subject
-      this.controls.target.copy(center);
+      // keep the camera and its current look-at target exactly as they are
+      this.tween = null;
       return;
     }
     if (instant) {
@@ -175,7 +174,8 @@ export class Viewport {
 
   private positionEntry(e: Entry, frameMode: boolean): void {
     if (frameMode || !this.project) { e.group.position.set(0, 0, 0); return; }
-    e.group.position.copy(placementToWorld(e.spec.placement, this.project.wall));
+    const wall = this.project.wall;
+    e.group.position.copy(placementToWorld(clampPlacement(e.spec.placement, e.dims.outer, wall), wall));
   }
 
   private subject(): { center: THREE.Vector3; w: number; h: number } {
@@ -186,7 +186,7 @@ export class Viewport {
     }
     const e = [...this.entries.values()][0];
     if (!e) return { center: new THREE.Vector3(), w: 24, h: 28 };
-    return { center: new THREE.Vector3(0, 0, e.dims.outer ? e.spec.moulding.depth / 2 : 0), w: e.dims.outer.width, h: e.dims.outer.height };
+    return { center: new THREE.Vector3(0, 0, e.spec.moulding.depth / 2), w: e.dims.outer.width, h: e.dims.outer.height };
   }
 
   private fitDistance(w: number, h: number): number {
