@@ -1,0 +1,49 @@
+const EPS = 1e-9;
+
+function gcd(a: number, b: number): number {
+  return b === 0 ? a : gcd(b, a % b);
+}
+
+/** Format inches as a whole + fraction reduced, rounded to the nearest 1/32". */
+export function formatInches(x: number, opts: { decimal?: boolean } = {}): string {
+  const n = Math.round(x * 32);
+  const whole = Math.floor(n / 32);
+  const rem = n - whole * 32;
+  let text: string;
+  if (rem === 0) {
+    text = `${whole}"`;
+  } else {
+    const g = gcd(rem, 32);
+    const frac = `${rem / g}/${32 / g}`;
+    text = whole === 0 ? `${frac}"` : `${whole} ${frac}"`;
+  }
+  return opts.decimal ? `${text} (${x.toFixed(3)})` : text;
+}
+
+export function formatSize(
+  s: { width: number; height: number },
+  opts: { decimal?: boolean } = {},
+): string {
+  return `${formatInches(s.width, opts)} × ${formatInches(s.height, opts)}`;
+}
+
+/** Parse "23 3/4", "23-3/4\"", "3/4", "1.5". Returns null for invalid or negative input. */
+export function parseInches(text: string): number | null {
+  const t = text.replace(/["”″]/g, '').trim();
+  let m: RegExpMatchArray | null;
+  if ((m = t.match(/^(\d*\.?\d+)$/))) return Number(m[1]);
+  if ((m = t.match(/^(\d+)\/(\d+)$/))) {
+    const d = Number(m[2]);
+    return d === 0 ? null : Number(m[1]) / d;
+  }
+  if ((m = t.match(/^(\d+)[\s-]+(\d+)\/(\d+)$/))) {
+    const d = Number(m[3]);
+    return d === 0 ? null : Number(m[1]) + Number(m[2]) / d;
+  }
+  return null;
+}
+
+/** Round up to the next 1/32"; exact 32nds stay put. */
+export function ceil32(x: number): number {
+  return Math.ceil(x * 32 - EPS) / 32;
+}
