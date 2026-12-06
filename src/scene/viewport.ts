@@ -1,0 +1,310 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { FrameDims, FrameSpec, Project } from '../model/types';
+import { buildFrameGroup, disposeFrameGroup } from './frameMesh';
+import { clampPlacement, placementToWorld } from './placement';
+
+export type ViewName = 'front' | 'angle' | 'orbit';
+
+const FILL = 0.85;
+const TWEEN_MS = 400;
+const ACCENT = 0x2f7df6;
+
+interface Entry { group: THREE.Group; sig: string; spec: FrameSpec; dims: FrameDims }
+
+function disposeObject(o: THREE.Object3D): void {
+  o.traverse(c => {
+    const m = c as THREE.Mesh;
+    m.geometry?.dispose();
+    const mat = m.material as THREE.Material | THREE.Material[] | undefined;
+    if (Array.isArray(mat)) mat.forEach(x => x.dispose());
+    else mat?.dispose();
+  });
+}
+
+function backdrop(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 4; c.height = 256;
+  const g = c.getContext('2d');
+  if (g) {
+    const grad = g.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, '#e9ebee');
+    grad.addColorStop(1, '#b9bdc4');
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 4, 256);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+export class Viewport {
+  onSelect: (frameId: string) => void = () => {};
+  onMove: (frameId: string, p: { x: number; y: number }) => void = () => {};
+
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(30, 1, 1, 2000);
+  private controls: OrbitControls;
+  private env = new THREE.Group();
+  private envSig = '';
+  private light = new THREE.DirectionalLight(0xffffff, 2.2);
+  private outline: THREE.LineLoop;
+  private entries = new Map<string, Entry>();
+  private project: Project | null = null;
+  private view: ViewName = 'front';
+  private tween: { t0: number; fromPos: THREE.Vector3; toPos: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3 } | null = null;
+  private ro: ResizeObserver;
+  private raycaster = new THREE.Raycaster();
+  private plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  private drag: { id: string; offset: THREE.Vector3 } | null = null;
+  private fitKey = '';
+
+  constructor(private container: HTMLElement) {
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    container.appendChild(this.renderer.domElement);
+
+    this.scene.add(new THREE.AmbientLight(0xffffff, 0.9), this.light, this.light.target, this.env);
+    this.light.castShadow = true;
+    this.light.shadow.mapSize.set(2048, 2048);
+    this.light.shadow.bias = -0.0005;
+
+    this.outline = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: ACCENT }));
+    this.outline.visible = false;
+    this.scene.add(this.outline);
+
+    this.controls = new OrbitControls(this.camera, this.renderer.domElement);
+    this.controls.enabled = false;
+    this.controls.enableDamping = true;
+
+    const el = this.renderer.domElement;
+    el.addEventListener('pointerdown', this.onDown);
+    el.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onUp);
+
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(container);
+    this.resize();
+    this.renderer.setAnimationLoop(this.tick);
+  }
+
+  update(project: Project, dimsById: Map<string, FrameDims>): void {
+    this.project = project;
+    const frameMode = project.mode === 'frame';
+    const visible = frameMode
+      ? project.frames.filter(f => f.id === (project.selectedFrameId ?? project.frames[0]?.id)).slice(0, 1)
+      : project.frames;
+    const keep = new Set<string>();
+    for (const spec of visible) {
+      const dims = dimsById.get(spec.id);
+      if (!dims) continue;
+      keep.add(spec.id);
+      const { placement: _p, ...rest } = spec;
+      const sig = JSON.stringify([rest, dims.outer]);
+      let e = this.entries.get(spec.id);
+      if (!e || e.sig !== sig) {
+        if (e) { this.scene.remove(e.group); disposeFrameGroup(e.group); }
+        const group = buildFrameGroup(spec, dims);
+        group.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+        this.scene.add(group);
+        e = { group, sig, spec, dims };
+        this.entries.set(spec.id, e);
+      }
+      e.spec = spec; e.dims = dims;
+      this.positionEntry(e, frameMode);
+    }
+    for (const [id, e] of this.entries) {
+      if (!keep.has(id)) { this.scene.remove(e.group); disposeFrameGroup(e.group); this.entries.delete(id); }
+    }
+    this.buildEnv(project, frameMode);
+    this.updateOutline(project);
+    const key = frameMode ? `f:${[...keep][0] ?? ''}:${[...this.entries.values()][0]?.sig ?? ''}` : `w:${this.envSig}`;
+    if (key !== this.fitKey) { this.fitKey = key; this.setView(this.view, true); }
+  }
+
+  setView(v: ViewName, instant = false): void {
+    this.view = v;
+    this.controls.enabled = v === 'orbit';
+    const { center, w, h } = this.subject();
+    const yaw = v === 'angle' ? (35 * Math.PI) / 180 : 0;
+    const pitch = v === 'angle' ? (10 * Math.PI) / 180 : 0;
+    const dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
+    const dist = this.fitDistance(w, h);
+    const toPos = center.clone().addScaledVector(dir, dist);
+    if (v === 'orbit') {
+      // keep the current camera; just make sure the orbit target is the subject
+      this.controls.target.copy(center);
+      return;
+    }
+    if (instant) {
+      this.camera.position.copy(toPos);
+      this.controls.target.copy(center);
+      this.camera.lookAt(center);
+      this.tween = null;
+    } else {
+      this.tween = { t0: performance.now(), fromPos: this.camera.position.clone(), toPos, fromTarget: this.controls.target.clone(), toTarget: center };
+    }
+  }
+
+  exportPng(): string {
+    this.renderer.render(this.scene, this.camera);
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+
+  dispose(): void {
+    this.renderer.setAnimationLoop(null);
+    this.ro.disconnect();
+    const el = this.renderer.domElement;
+    el.removeEventListener('pointerdown', this.onDown);
+    el.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onUp);
+    this.controls.dispose();
+    for (const e of this.entries.values()) { this.scene.remove(e.group); disposeFrameGroup(e.group); }
+    this.entries.clear();
+    this.clearEnv();
+    this.outline.geometry.dispose();
+    (this.outline.material as THREE.Material).dispose();
+    this.renderer.dispose();
+    el.remove();
+  }
+
+  // ---- internals ----
+
+  private positionEntry(e: Entry, frameMode: boolean): void {
+    if (frameMode || !this.project) { e.group.position.set(0, 0, 0); return; }
+    e.group.position.copy(placementToWorld(e.spec.placement, this.project.wall));
+  }
+
+  private subject(): { center: THREE.Vector3; w: number; h: number } {
+    const p = this.project;
+    if (!p || p.mode !== 'frame') {
+      const wall = p?.wall ?? { width: 120, height: 96 };
+      return { center: new THREE.Vector3(0, wall.height / 2, 0), w: wall.width, h: wall.height };
+    }
+    const e = [...this.entries.values()][0];
+    if (!e) return { center: new THREE.Vector3(), w: 24, h: 28 };
+    return { center: new THREE.Vector3(0, 0, e.dims.outer ? e.spec.moulding.depth / 2 : 0), w: e.dims.outer.width, h: e.dims.outer.height };
+  }
+
+  private fitDistance(w: number, h: number): number {
+    const t = Math.tan((this.camera.fov * Math.PI) / 360);
+    return Math.max(h / FILL / (2 * t), w / FILL / (2 * t * this.camera.aspect));
+  }
+
+  private clearEnv(): void {
+    for (const c of [...this.env.children]) { this.env.remove(c); disposeObject(c); }
+    if (this.scene.background instanceof THREE.Texture) this.scene.background.dispose();
+    this.scene.background = null;
+  }
+
+  private buildEnv(project: Project, frameMode: boolean): void {
+    const sig = frameMode ? 'frame' : JSON.stringify([project.wall]);
+    if (sig === this.envSig) return;
+    this.envSig = sig;
+    this.clearEnv();
+    if (frameMode) {
+      this.scene.background = backdrop();
+      this.light.position.set(-30, 40, 50);
+      this.light.target.position.set(0, 0, 0);
+      this.light.shadow.camera.left = this.light.shadow.camera.bottom = -40;
+      this.light.shadow.camera.right = this.light.shadow.camera.top = 40;
+    } else {
+      const { width: W, height: H, color } = project.wall;
+      this.scene.background = new THREE.Color(0xdadde2);
+      const wall = new THREE.Mesh(new THREE.PlaneGeometry(W, H), new THREE.MeshStandardMaterial({ color, roughness: 0.95 }));
+      wall.position.set(0, H / 2, 0);
+      wall.receiveShadow = true;
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, 2 * W), new THREE.MeshStandardMaterial({ color: 0x8c8780, roughness: 0.9 }));
+      floor.rotation.x = -Math.PI / 2;
+      floor.position.set(0, 0, W);
+      floor.receiveShadow = true;
+      const base = new THREE.Mesh(new THREE.BoxGeometry(W, 4, 0.5), new THREE.MeshStandardMaterial({ color: 0xf2f0ec, roughness: 0.6 }));
+      base.position.set(0, 2, 0.25);
+      base.receiveShadow = true;
+      this.env.add(wall, floor, base);
+      this.light.position.set(-W * 0.5, H * 1.3, W * 0.7);
+      this.light.target.position.set(0, H / 2, 0);
+      const cam = this.light.shadow.camera;
+      cam.left = -W * 0.7; cam.right = W * 0.7; cam.top = H * 0.8; cam.bottom = -H * 0.8;
+      cam.near = 1; cam.far = W * 3;
+    }
+    this.light.target.updateMatrixWorld();
+    this.light.shadow.camera.updateProjectionMatrix();
+  }
+
+  private updateOutline(project: Project): void {
+    const e = project.selectedFrameId ? this.entries.get(project.selectedFrameId) : undefined;
+    if (!e) { this.outline.visible = false; return; }
+    const hw = e.dims.outer.width / 2 + 0.1, hh = e.dims.outer.height / 2 + 0.1;
+    this.outline.geometry.dispose();
+    this.outline.geometry = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-hw, -hh, 0), new THREE.Vector3(hw, -hh, 0), new THREE.Vector3(hw, hh, 0), new THREE.Vector3(-hw, hh, 0),
+    ]);
+    this.outline.position.copy(e.group.position).setZ(e.spec.moulding.depth + 0.05);
+    this.outline.visible = true;
+  }
+
+  private resize(): void {
+    const w = Math.max(this.container.clientWidth, 1), h = Math.max(this.container.clientHeight, 1);
+    this.renderer.setSize(w, h);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private tick = (): void => {
+    if (this.tween) {
+      const k = Math.min((performance.now() - this.tween.t0) / TWEEN_MS, 1);
+      const s = k * k * (3 - 2 * k);
+      this.camera.position.lerpVectors(this.tween.fromPos, this.tween.toPos, s);
+      this.controls.target.lerpVectors(this.tween.fromTarget, this.tween.toTarget, s);
+      this.camera.lookAt(this.controls.target);
+      if (k >= 1) this.tween = null;
+    }
+    if (this.controls.enabled) this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private pointerRay(ev: PointerEvent): void {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.camera);
+  }
+
+  private onDown = (ev: PointerEvent): void => {
+    if (!this.project) return;
+    this.pointerRay(ev);
+    for (const [id, e] of this.entries) {
+      if (this.raycaster.intersectObject(e.group, true).length === 0) continue;
+      this.onSelect(id);
+      if (this.project.mode !== 'frame') {
+        const hit = this.raycaster.ray.intersectPlane(this.plane, new THREE.Vector3());
+        if (hit) {
+          this.drag = { id, offset: e.group.position.clone().sub(hit) };
+          this.controls.enabled = false;
+        }
+      }
+      return;
+    }
+  };
+
+  private onPointerMove = (ev: PointerEvent): void => {
+    if (!this.drag || !this.project) return;
+    const e = this.entries.get(this.drag.id);
+    if (!e) return;
+    this.pointerRay(ev);
+    const hit = this.raycaster.ray.intersectPlane(this.plane, new THREE.Vector3());
+    if (!hit) return;
+    const w = hit.add(this.drag.offset);
+    const wall = this.project.wall;
+    this.onMove(this.drag.id, clampPlacement({ x: w.x + wall.width / 2, y: w.y }, e.dims.outer, wall));
+  };
+
+  private onUp = (): void => {
+    if (!this.drag) return;
+    this.drag = null;
+    this.controls.enabled = this.view === 'orbit';
+  };
+}
