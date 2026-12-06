@@ -237,14 +237,33 @@ export interface ShopSheetDeps {
   onChange: () => void;
 }
 
-/** Full-screen overlay holding the sheet, with Print and Close. Returns a function that closes it. */
+let current: { overlay: HTMLElement; close: () => void } | null = null;
+
+/** Escape in a field belongs to the field (it reverts the value), so it must not also close the sheet. */
+function isField(t: EventTarget | null): boolean {
+  return t instanceof HTMLElement && (t.matches('input, select, textarea') || t.isContentEditable);
+}
+
+/**
+ * Full-screen overlay holding the sheet, with Print and Close. Returns a function that closes it.
+ * Only one sheet is open at a time: a second call returns the open sheet's close function.
+ */
 export function openShopSheetView(deps: ShopSheetDeps): () => void {
+  if (current?.overlay.isConnected) return current.close;
   const { project, frame } = deps;
+  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const overlay = el('div', 'shop-sheet-overlay');
   const bar = el('div', 'sheet-bar');
-  const close = () => { overlay.remove(); document.removeEventListener('keydown', onKey); };
-  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
-  bar.append(button('Print', () => window.print(), 'btn btn-primary'), button('Close', close));
+  const close = () => {
+    if (current?.close !== close) return;
+    current = null;
+    overlay.remove();
+    document.removeEventListener('keydown', onKey);
+    if (opener?.isConnected) opener.focus();
+  };
+  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !isField(e.target)) close(); };
+  const closeBtn = button('Close', close);
+  bar.append(button('Print', () => window.print(), 'btn btn-primary'), closeBtn);
 
   const compute = () => {
     const dims = computeFrame(frame);
@@ -264,5 +283,7 @@ export function openShopSheetView(deps: ShopSheetDeps): () => void {
   overlay.append(bar, page);
   document.body.append(overlay);
   document.addEventListener('keydown', onKey);
+  current = { overlay, close };
+  closeBtn.focus();
   return close;
 }

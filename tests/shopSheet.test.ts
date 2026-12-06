@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { renderShopSheet, boardDiagramSvg } from '../src/ui/shopSheet';
+import { describe, it, expect, afterEach } from 'vitest';
+import { renderShopSheet, boardDiagramSvg, openShopSheetView } from '../src/ui/shopSheet';
 import { computeFrame } from '../src/calc/frameGeometry';
 import { computeCutList } from '../src/calc/cutList';
 import { planLumber } from '../src/calc/lumber';
@@ -38,5 +38,52 @@ describe('shop sheet', () => {
     const svg = boardDiagramSvg(project.boards[0], 0, lumber, project.allowances, cut);
     expect(svg.match(/data-piece=/g)).toHaveLength(4);
     expect(boardDiagramSvg(project.boards[0], 0, lumber, project.allowances).match(/data-piece=/g)).toHaveLength(4);
+  });
+});
+
+describe('shop sheet overlay', () => {
+  const overlays = () => document.querySelectorAll('.shop-sheet-overlay');
+  const press = (target: EventTarget, key: string) =>
+    target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  const open = () => {
+    const { project, frame } = setup();
+    return openShopSheetView({ project, frame, onChange: () => {} });
+  };
+  afterEach(() => { document.body.replaceChildren(); });
+
+  it('closes on Escape outside a field', () => {
+    open();
+    press(document.body, 'Escape');
+    expect(overlays()).toHaveLength(0);
+  });
+
+  it('keeps the sheet open when Escape is pressed in an input or select', () => {
+    open();
+    const input = document.querySelector<HTMLInputElement>('.shop-sheet-overlay input')!;
+    input.focus();
+    press(input, 'Escape');
+    expect(overlays()).toHaveLength(1);
+    press(document.querySelector('.shop-sheet-overlay select')!, 'Escape');
+    expect(overlays()).toHaveLength(1);
+  });
+
+  it('opens only one overlay', () => {
+    const close = open();
+    const again = open();
+    expect(overlays()).toHaveLength(1);
+    again();
+    expect(overlays()).toHaveLength(0);
+    close();
+    expect(overlays()).toHaveLength(0);
+  });
+
+  it('moves focus to Close and restores it on close', () => {
+    const opener = document.createElement('button');
+    document.body.append(opener);
+    opener.focus();
+    const close = open();
+    expect(document.activeElement?.textContent).toBe('Close');
+    close();
+    expect(document.activeElement).toBe(opener);
   });
 });
