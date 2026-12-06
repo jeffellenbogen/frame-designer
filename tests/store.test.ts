@@ -98,3 +98,16 @@ describe('store', () => {
     expect(restQ).toEqual(rest);
   });
 });
+
+describe('duplicate failure', () => {
+  it('throws when storage is full and leaves original intact', () => {
+    const st = memStorage();
+    const s = createStore(st);
+    const p = defaultProject('wall');
+    s.save(p);
+    st.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };
+    expect(() => s.duplicate(p.id)).toThrow(/storage is full/);
+    expect(s.load(p.id)).not.toBeNull();
+    expect(s.list()).toHaveLength(1);
+  });
+});

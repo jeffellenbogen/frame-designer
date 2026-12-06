@@ -22,11 +22,7 @@ export function createStore(storage: Storage) {
     }
   }
 
-  return {
-    list(): ProjectSummary[] {
-      return readIndex();
-    },
-    load(id: string): Project | null {
+  function load(id: string): Project | null {
       const raw = storage.getItem(projectKey(id));
       if (raw === null) return null;
       try {
@@ -34,8 +30,9 @@ export function createStore(storage: Storage) {
       } catch {
         return null;
       }
-    },
-    save(p: Project): SaveResult {
+  }
+
+  function save(p: Project): SaveResult {
       p.updatedAt = new Date().toISOString();
       try {
         // Project first: a failed write leaves the old copy and index intact.
@@ -47,21 +44,31 @@ export function createStore(storage: Storage) {
       } catch (e) {
         return { ok: false, reason: isQuota(e) ? 'quota' : 'unknown' };
       }
-    },
-    remove(id: string): void {
+  }
+
+  function remove(id: string): void {
       storage.removeItem(projectKey(id));
       storage.setItem(INDEX_KEY, JSON.stringify(readIndex().filter((s) => s.id !== id)));
-    },
-    duplicate(id: string): Project {
-      const src = this.load(id);
+  }
+
+  function duplicate(id: string): Project {
+      const src = load(id);
       if (!src) throw new Error('Project not found');
       const copy: Project = { ...structuredClone(src), id: crypto.randomUUID(), name: src.name + ' (copy)' };
       const now = new Date().toISOString();
       copy.createdAt = now;
-      this.save(copy);
+      const r = save(copy);
+      if (!r.ok) {
+        throw new Error(
+          r.reason === 'quota'
+            ? "Couldn't duplicate: browser storage is full. Export the project to keep a copy."
+            : "Couldn't duplicate the project.",
+        );
+      }
       return copy;
-    },
-  };
+  }
+
+  return { list: readIndex, load, save, remove, duplicate };
 }
 
 export function exportProject(p: Project): string {
