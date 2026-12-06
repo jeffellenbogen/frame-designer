@@ -1,0 +1,9 @@
+node_modules/
+dist/
+*.JPG
+*.jpg
+*.jpeg
+*.HEIC
+*.heic
+.superpowers/
+.DS_Store
