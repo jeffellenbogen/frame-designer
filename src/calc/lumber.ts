@@ -50,9 +50,22 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
     } else packable.push(piece.name);
   }
 
-  let unplaced = 0;
+  function place(group: PieceName[]): boolean {
+    const rough = roughLen(group);
+    const strip = strips.find((s) => s.remaining >= rough - EPS);
+    if (!strip) return false;
+    strip.remaining -= rough;
+    plan.sticks.push({
+      boardId: strip.board.id, boardCopy: strip.copy, strip: strip.index, pieces: group,
+      finalLength: rough - allow.length, roughLength: rough,
+    });
+    return true;
+  }
+
   let current: PieceName[] = [];
-  for (const name of packable) {
+  let unplaced: PieceName[] | null = null;
+  for (let i = 0; i < packable.length; i++) {
+    const name = packable[i];
     const forcedBreak = sticks === 2 && current.length > 0 && current[current.length - 1] === 'right';
     if (current.length > 0) {
       const need = roughLen([...current, name]);
@@ -60,26 +73,31 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
         current.push(name);
         continue;
       }
-      place(current);
+      if (!place(current)) { unplaced = [...current, ...packable.slice(i)]; break; }
       current = [];
     }
     current.push(name);
   }
-  if (current.length > 0) {
-    place(current);
-  }
+  if (!unplaced && current.length > 0 && !place(current)) unplaced = current;
 
-  function place(group: PieceName[]): void {
-    const rough = roughLen(group);
-    const strip = strips.find((s) => s.remaining >= rough - EPS);
-    if (!strip) { unplaced++; return; }
-    strip.remaining -= rough;
-    plan.sticks.push({
-      boardId: strip.board.id, boardCopy: strip.copy, strip: strip.index, pieces: group,
-      finalLength: rough - allow.length, roughLength: rough,
-    });
+  if (unplaced) {
+    // Count the extra full-length strips the remaining pieces would need.
+    const groups: PieceName[][] = [];
+    let g: PieceName[] = [];
+    for (const name of unplaced) {
+      const forcedBreak = sticks === 2 && g.length > 0 && g[g.length - 1] === 'right';
+      if (g.length > 0 && !forcedBreak && roughLen([...g, name]) <= maxLen + EPS) g.push(name);
+      else { if (g.length > 0) groups.push(g); g = [name]; }
+    }
+    groups.push(g);
+    const fresh: number[] = [];
+    for (const grp of groups) {
+      const rough = roughLen(grp);
+      const i = fresh.findIndex((r) => r >= rough - EPS);
+      if (i >= 0) fresh[i] -= rough; else fresh.push(maxLen - rough);
+    }
+    plan.shortfall.push(`Not enough strips: ${fresh.length} more needed.`);
   }
-  if (unplaced > 0) plan.shortfall.push(`Not enough strips: ${unplaced} more needed.`);
   plan.enough = plan.shortfall.length === 0;
 
   // Board feet, leftovers and waste warnings from what was placed.

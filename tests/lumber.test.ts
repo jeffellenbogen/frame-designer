@@ -53,7 +53,7 @@ describe('planLumber', () => {
     // floor((6 + 0.125) / (1.0 + 0.125)) = 5, and the boundary: 2.25 wide gives exactly 2, 2.0 wide gives 1
     expect(planLumber(cutFor(defaultFrame(), 2), [board({ ...rough, width: 2.25 })], allow, 'edge', 2).enough).toBe(true);
     expect(planLumber(cutFor(defaultFrame(), 2), [board({ ...rough, width: 2.0 })], allow, 'edge', 2).shortfall)
-      .toEqual(['Not enough strips: 2 more needed.']);
+      .toEqual(['Not enough strips: 1 more needed.']);
   });
 
   it('warns about waste when forced to face on 8/4', () => {
@@ -106,7 +106,6 @@ describe('planLumber', () => {
   it('counts missing strips', () => {
     const p = planLumber(cutFor(defaultFrame(), 2), [board({ width: 3, length: 60, count: 1 })], allow, 'face', 2);
     expect(p.enough).toBe(false);
-    // the second stick cannot extend past [bottom] (no room left), so [bottom] and [left] are both unplaced groups
-    expect(p.shortfall).toEqual(['Not enough strips: 2 more needed.']);
+    expect(p.shortfall).toEqual(['Not enough strips: 1 more needed.']);
   });
 });
