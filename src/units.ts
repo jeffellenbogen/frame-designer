@@ -4,9 +4,10 @@ function gcd(a: number, b: number): number {
   return b === 0 ? a : gcd(b, a % b);
 }
 
-/** Format inches as a whole + fraction reduced, rounded to the nearest 1/32". */
+/** Format inches as a whole + fraction reduced, rounded to the nearest 1/32". Negatives read "-1 1/2"". */
 export function formatInches(x: number, opts: { decimal?: boolean } = {}): string {
-  const n = Math.round(x * 32);
+  const n = Math.round(Math.abs(x) * 32);
+  const sign = x < 0 && n > 0 ? '-' : '';
   const whole = Math.floor(n / 32);
   const rem = n - whole * 32;
   let text: string;
@@ -17,6 +18,7 @@ export function formatInches(x: number, opts: { decimal?: boolean } = {}): strin
     const frac = `${rem / g}/${32 / g}`;
     text = whole === 0 ? `${frac}"` : `${whole} ${frac}"`;
   }
+  text = sign + text;
   return opts.decimal ? `${text} (${x.toFixed(3)})` : text;
 }
 

@@ -42,3 +42,16 @@ describe('ceil32', () => {
     expect(ceil32(0.40625)).toBe(0.40625);
   });
 });
+
+describe('formatInches with negative values', () => {
+  it('formats the sign and the magnitude separately', () => {
+    expect(formatInches(-0.05)).toBe('-1/16"');
+    expect(formatInches(-0.125)).toBe('-1/8"');
+    expect(formatInches(-1.5)).toBe('-1 1/2"');
+    expect(formatInches(-0.05, { decimal: true })).toBe('-1/16" (-0.050)');
+  });
+
+  it('does not show a minus sign for values that round to zero', () => {
+    expect(formatInches(-0.01)).toBe('0"');
+  });
+});
