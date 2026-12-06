@@ -22,16 +22,16 @@ describe('planLumber', () => {
     expect(p.sticks).toHaveLength(2);
     expect(p.sticks[0].pieces).toEqual(['top', 'right', 'bottom']);
     expect(p.sticks[0].strip).toBe(0);
-    expect(p.sticks[0].finalLength).toBeCloseTo(74.60355, 5);
-    expect(p.sticks[0].roughLength).toBeCloseTo(80.60355, 5);
+    expect(p.sticks[0].finalLength).toBeCloseTo(77.60355, 5);
+    expect(p.sticks[0].roughLength).toBeCloseTo(83.60355, 5);
     expect(p.sticks[1].pieces).toEqual(['left']);
     expect(p.sticks[1].strip).toBe(1);
     expect(p.sticks[1].finalLength).toBeCloseTo(29.75, 6);
     expect(p.sticks[1].roughLength).toBeCloseTo(35.75, 6);
-    expect(p.boardFeet).toBeCloseTo(1.41402, 5);
+    expect(p.boardFeet).toBeCloseTo(1.45048, 5);
     expect(p.leftovers).toHaveLength(1);
     expect(p.leftovers[0].widthLeft).toBeCloseTo(2.25, 9);
-    expect(p.leftovers[0].stripLengthLeft[0]).toBeCloseTo(15.39645, 5);
+    expect(p.leftovers[0].stripLengthLeft[0]).toBeCloseTo(12.39645, 5);
     expect(p.leftovers[0].stripLengthLeft[1]).toBeCloseTo(60.25, 6);
     expect(p.warnings).toEqual([]);
   });
@@ -95,8 +95,8 @@ describe('planLumber', () => {
     const p = planLumber(cutFor(defaultFrame(), 2), [board()], allow, 'auto', 2);
     expect(p.enough).toBe(true);
     expect(p.sticks).toHaveLength(2);
-    expect(p.sticks[0].roughLength).toBeCloseTo(58.17678, 5);
-    expect(p.sticks[1].roughLength).toBeCloseTo(58.17678, 5);
+    expect(p.sticks[0].roughLength).toBeCloseTo(59.67678, 5);
+    expect(p.sticks[1].roughLength).toBeCloseTo(59.67678, 5);
     expect(p.sticks.map((s) => s.strip)).toEqual([0, 1]);
   });
 

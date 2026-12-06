@@ -10,11 +10,15 @@ export interface CutList {
   rabbetCuts: [RabbetCut, RabbetCut];
 }
 
-/** Stick length needed to cut the given mitered pieces end to end. */
-export function stickSpan(longPoints: number[], faceWidth: number, sawKerf: number, endTrim: number): number {
+/**
+ * Stick length needed to cut the given mitered pieces end to end.
+ * The rabbet is milled before mitering, so every piece keeps its short (inner) edge on the stick's rabbet
+ * edge: pieces cannot nest as alternating trapezoids, and each needs its full long point plus one 45° kerf.
+ */
+export function stickSpan(longPoints: number[], sawKerf: number, endTrim: number): number {
   const n = longPoints.length;
   const sum = longPoints.reduce((a, b) => a + b, 0);
-  return sum - n * faceWidth + faceWidth + (n - 1) * sawKerf * Math.SQRT2 + 2 * endTrim;
+  return sum + (n - 1) * sawKerf * Math.SQRT2 + 2 * endTrim;
 }
 
 export function computeCutList(spec: FrameSpec, dims: FrameDims, allow: ShopAllowances, sticks: 1 | 2): CutList {
@@ -29,7 +33,7 @@ export function computeCutList(spec: FrameSpec, dims: FrameDims, allow: ShopAllo
     : [['top', 'right'], ['bottom', 'left']];
   const plans: StickPlan[] = groups.map((names) => ({
     pieces: names,
-    length: stickSpan(names.map((n) => pieces.find((p) => p.name === n)!.longPoint), F, allow.sawKerf, allow.endTrim),
+    length: stickSpan(names.map((n) => pieces.find((p) => p.name === n)!.longPoint), allow.sawKerf, allow.endTrim),
   }));
   return {
     faceWidth: F,

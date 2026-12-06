@@ -54,7 +54,7 @@ export function boardDiagramSvg(board: Board, copy: number, plan: LumberPlan, al
         out.push(`<polygon data-piece="${name}" points="${pts.map((p) => `${p[0].toFixed(2)},${p[1].toFixed(2)}`).join(' ')}" fill="#fff" stroke="#000" stroke-width=".8"/>`);
         const label = cp ? `${cap(name)} ${formatInches(L)}` : cap(name);
         out.push(`<text x="${((x0 + x1) / 2).toFixed(2)}" y="${(top + pieceH / 2).toFixed(2)}" font-size="${Math.max(5, Math.min(9, pieceH * 0.5)).toFixed(1)}" text-anchor="middle" dominant-baseline="central" fill="#000">${esc(label)}</text>`);
-        px += L - F + k;
+        px += L + k;
       });
       x += stick.roughLength;
     }

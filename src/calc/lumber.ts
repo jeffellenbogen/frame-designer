@@ -45,7 +45,7 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
   const maxLen = strips.reduce((m, s) => Math.max(m, s.board.length), 0);
 
   const roughLen = (group: PieceName[]): number =>
-    stickSpan(group.map((n) => cut.pieces.find((p) => p.name === n)!.longPoint), cut.faceWidth, allow.sawKerf, allow.endTrim) + allow.length;
+    stickSpan(group.map((n) => cut.pieces.find((p) => p.name === n)!.longPoint), allow.sawKerf, allow.endTrim) + allow.length;
 
   // Pieces that cannot fit any strip are reported and left out of packing.
   const packable: PieceName[] = [];

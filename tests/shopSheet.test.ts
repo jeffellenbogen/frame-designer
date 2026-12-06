@@ -19,7 +19,7 @@ describe('shop sheet', () => {
   it('shows the reference values and the verdict', () => {
     const { project, frame, dims, cut, lumber } = setup();
     const text = renderShopSheet(project, frame, dims, cut, lumber).textContent ?? '';
-    for (const s of ['101 1/32"', '15/32"', '1 1/8"', '9/32"', '21 3/8"', '25 3/8"', 'Enough lumber', 'v0.1.0']) {
+    for (const s of ['105 17/32"', '15/32"', '1 1/8"', '9/32"', '21 3/8"', '25 3/8"', 'Enough lumber', 'v0.1.0']) {
       expect(text).toContain(s);
     }
     for (const h of ['1 Rough stock', '2 Milled stick', '3 Rabbet (table saw)', '4 Miters', '5 Package', '6 Summary']) {
