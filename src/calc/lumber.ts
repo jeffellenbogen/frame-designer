@@ -29,9 +29,15 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
     return plan;
   }
 
+  const stripsPer = (board: Board) => Math.max(0, Math.floor((board.width + allow.ripKerf + EPS) / (stripWidth + allow.ripKerf)));
+  if (!usable.some((b) => stripsPer(b) > 0)) {
+    plan.shortfall.push(`No board is wide enough: need ${formatInches(stripWidth)} per strip (including allowance).`);
+    return plan;
+  }
+
   const strips: Strip[] = [];
   for (const board of usable) {
-    const per = Math.max(0, Math.floor((board.width + allow.ripKerf + EPS) / (stripWidth + allow.ripKerf)));
+    const per = stripsPer(board);
     for (let copy = 0; copy < board.count; copy++) {
       for (let index = 0; index < per; index++) strips.push({ board, copy, index, remaining: board.length });
     }

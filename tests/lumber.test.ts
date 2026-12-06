@@ -79,6 +79,12 @@ describe('planLumber', () => {
     expect(p.shortfall[0].startsWith('No board is thick enough')).toBe(true);
   });
 
+  it('reports a board too narrow for one strip', () => {
+    const p = planLumber(cutFor(), [board({ width: 1.5 })], allow, 'auto', 1);
+    expect(p.enough).toBe(false);
+    expect(p.shortfall).toEqual(['No board is wide enough: need 1 3/4" per strip (including allowance).']);
+  });
+
   it('asks for boards when none are given', () => {
     const p = planLumber(cutFor(), [], allow, 'auto', 1);
     expect(p.enough).toBe(false);
