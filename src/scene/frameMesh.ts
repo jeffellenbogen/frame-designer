@@ -1,0 +1,176 @@
+import * as THREE from 'three';
+import type { FrameSpec, FrameDims } from '../model/types';
+
+type Pt = [number, number];
+
+/** Moulding cross-section as (u, z): u = inward distance from outer edge, z = 0 back .. depth front. CCW. */
+export function mouldingProfile(faceWidth: number, depth: number, rabbetWidth: number, rabbetDepth: number): Pt[] {
+  const F = faceWidth, D = depth, R = rabbetWidth, Rd = rabbetDepth;
+  return [[0, 0], [F - R, 0], [F - R, Rd], [F, Rd], [F, D], [0, D]];
+}
+
+/** Mitered bar: x along length (centered), y = u inward, z = depth. Non-indexed, outward wound. */
+export function buildMiteredBar(profile: Pt[], outerLength: number): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const half = outerLength / 2;
+  const v = (s: number, p: Pt): number[] => [s * (half - p[0]), p[0], p[1]];
+  const tri = (a: number[], b: number[], c: number[]) => pos.push(...a, ...b, ...c);
+
+  const n = profile.length;
+  for (let i = 0; i < n; i++) {
+    const a = profile[i], b = profile[(i + 1) % n];
+    tri(v(-1, a), v(-1, b), v(1, b));
+    tri(v(-1, a), v(1, b), v(1, a));
+  }
+  const contour = profile.map(p => new THREE.Vector2(p[0], p[1]));
+  for (const t of THREE.ShapeUtils.triangulateShape(contour, [])) {
+    let [i, j, k] = t;
+    const area = (profile[j][0] - profile[i][0]) * (profile[k][1] - profile[i][1])
+      - (profile[k][0] - profile[i][0]) * (profile[j][1] - profile[i][1]);
+    if (area < 0) [j, k] = [k, j]; // make CCW in (u, z) => +x normal
+    tri(v(1, profile[i]), v(1, profile[j]), v(1, profile[k]));
+    tri(v(-1, profile[i]), v(-1, profile[k]), v(-1, profile[j]));
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const PLACEHOLDER_ART = '#b9b2a7';
+
+function rectShape(x0: number, y0: number, x1: number, y1: number): THREE.Shape {
+  const s = new THREE.Shape();
+  s.moveTo(x0, y0); s.lineTo(x1, y0); s.lineTo(x1, y1); s.lineTo(x0, y1); s.closePath();
+  return s;
+}
+
+function shadowed<T extends THREE.Mesh>(m: T, receive = false): T {
+  m.castShadow = true;
+  m.receiveShadow = receive;
+  return m;
+}
+
+function box(name: string, w: number, h: number, t: number, zFront: number, mat: THREE.Material, receive = false): THREE.Mesh {
+  const m = shadowed(new THREE.Mesh(new THREE.BoxGeometry(w, h, t), mat), receive);
+  m.name = name;
+  m.position.z = zFront - t / 2;
+  return m;
+}
+
+function lighten(color: string): THREE.Color {
+  return new THREE.Color(color).lerp(new THREE.Color('#ffffff'), 0.6);
+}
+
+function buildMat(spec: FrameSpec, dims: FrameDims, zFront: number): THREE.Mesh {
+  const pw = dims.package.width, ph = dims.package.height, t = spec.mat.thickness;
+  const off = dims.matWindowOffset!, win = dims.matWindow!;
+  const x0 = -pw / 2 + off.left, x1 = x0 + win.width;
+  const y1 = ph / 2 - off.top, y0 = y1 - win.height;
+
+  const shape = rectShape(-pw / 2, -ph / 2, pw / 2, ph / 2);
+  shape.holes.push(rectShape(x0, y0, x1, y1));
+  const slab = shadowed(new THREE.Mesh(
+    new THREE.ExtrudeGeometry(shape, { depth: t, bevelEnabled: false }),
+    new THREE.MeshStandardMaterial({ color: spec.mat.color, roughness: 0.95 }),
+  ), true);
+  slab.name = 'mat';
+  slab.position.z = zFront - t;
+
+  // 45 degree bevel: opening at the front paper edge narrows toward the back, showing the lighter core.
+  const b = Math.min(t, win.width / 2, win.height / 2);
+  const front = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  const back = [[x0 + b, y0 + b], [x1 - b, y0 + b], [x1 - b, y1 - b], [x0 + b, y1 - b]];
+  const pos: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    const f0 = [...front[i], t], f1 = [...front[j], t], b0 = [...back[i], 0], b1 = [...back[j], 0];
+    pos.push(...f0, ...b0, ...b1, ...f0, ...b1, ...f1);
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.computeVertexNormals();
+  const bevel = shadowed(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+    color: lighten(spec.mat.color), roughness: 0.9, side: THREE.DoubleSide,
+  })));
+  bevel.name = 'mat-bevel';
+  slab.add(bevel);
+  return slab;
+}
+
+function buildArt(spec: FrameSpec, dims: FrameDims, zCenter: number): THREE.Mesh {
+  const w = spec.mat.enabled ? spec.art.width : dims.package.width;
+  const h = spec.mat.enabled ? spec.art.height : dims.package.height;
+  const material = new THREE.MeshStandardMaterial({ color: PLACEHOLDER_ART, roughness: 0.9 });
+  if (spec.art.imageDataUrl) {
+    new THREE.TextureLoader().load(spec.art.imageDataUrl, tex => {
+      tex.colorSpace = THREE.SRGBColorSpace;
+      material.map = tex;
+      material.color.set('#ffffff');
+      material.needsUpdate = true;
+    });
+  }
+  const m = shadowed(new THREE.Mesh(new THREE.PlaneGeometry(w, h), material));
+  m.name = 'art';
+  m.position.z = zCenter;
+  return m;
+}
+
+export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explode?: number } = {}): THREE.Group {
+  const group = new THREE.Group();
+  const F = spec.moulding.faceWidth, D = spec.moulding.depth;
+  const R = Math.min(spec.moulding.rabbetWidth, F * 0.9);
+  const rd = Math.min(dims.rabbetDepth, D * 0.9);
+  const W = dims.outer.width, H = dims.outer.height;
+
+  const woodMat = new THREE.MeshStandardMaterial({ color: spec.moulding.woodTone, flatShading: true, roughness: 0.8 });
+  const profile = mouldingProfile(F, D, R, rd);
+  const bars: [string, number, number, number, number][] = [
+    ['bar-top', W, Math.PI, 0, H / 2],
+    ['bar-right', H, Math.PI / 2, W / 2, 0],
+    ['bar-bottom', W, 0, 0, -H / 2],
+    ['bar-left', H, -Math.PI / 2, -W / 2, 0],
+  ];
+  for (const [name, len, rot, x, y] of bars) {
+    const bar = shadowed(new THREE.Mesh(buildMiteredBar(profile, len), woodMat), true);
+    bar.name = name;
+    bar.rotation.z = rot;
+    bar.position.set(x, y, 0);
+    group.add(bar);
+  }
+
+  const pw = dims.package.width, ph = dims.package.height;
+  const e = opts.explode ?? 0;
+  const present = [dims.layers.glass !== null && spec.glass.enabled, dims.matWindow !== null && dims.matWindowOffset !== null && spec.mat.enabled, true, true];
+  // backing stays put; each present layer in front of it steps forward by one more e
+  const offsets: number[] = [];
+  let step = 0;
+  for (let i = 3; i >= 0; i--) { offsets[i] = present[i] ? step * e : 0; if (present[i]) step++; }
+
+  let z = rd;
+  if (present[0]) {
+    const t = spec.glass.thickness;
+    const glassMat = new THREE.MeshPhysicalMaterial({
+      color: '#ffffff', transmission: 0.9, roughness: 0.05, transparent: true, opacity: 0.25, thickness: t,
+    });
+    const glass = box('glass', pw, ph, t, z, glassMat);
+    glass.position.z += offsets[0];
+    group.add(glass);
+    z -= t;
+  }
+  if (present[1]) {
+    const mat = buildMat(spec, dims, z);
+    mat.position.z += offsets[1];
+    group.add(mat);
+    z -= spec.mat.thickness;
+  }
+  const art = buildArt(spec, dims, z - spec.art.thickness / 2);
+  art.position.z += offsets[2];
+  group.add(art);
+  z -= spec.art.thickness;
+  const backing = box('backing', pw, ph, spec.backing.thickness, z,
+    new THREE.MeshStandardMaterial({ color: '#8a6f4e', roughness: 0.9 }), true);
+  group.add(backing);
+  return group;
+}

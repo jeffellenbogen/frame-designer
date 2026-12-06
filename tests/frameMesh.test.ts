@@ -1,0 +1,91 @@
+import { describe, it, expect } from 'vitest';
+import * as THREE from 'three';
+import { buildMiteredBar, mouldingProfile, buildFrameGroup } from '../src/scene/frameMesh';
+import { defaultFrame } from '../src/model/defaults';
+import { computeFrame } from '../src/calc/frameGeometry';
+
+function build(mutate?: (f: ReturnType<typeof defaultFrame>) => void) {
+  const spec = defaultFrame();
+  mutate?.(spec);
+  return buildFrameGroup(spec, computeFrame(spec));
+}
+
+describe('buildMiteredBar', () => {
+  const geo = buildMiteredBar(mouldingProfile(1.5, 0.75, 0.375, 0.46875), 23.75);
+
+  it('has the expected bounding box', () => {
+    geo.computeBoundingBox();
+    const b = geo.boundingBox!;
+    expect(b.min.x).toBeCloseTo(-11.875, 5);
+    expect(b.max.x).toBeCloseTo(11.875, 5);
+    expect(b.min.y).toBeCloseTo(0, 5);
+    expect(b.max.y).toBeCloseTo(1.5, 5);
+    expect(b.min.z).toBeCloseTo(0, 5);
+    expect(b.max.z).toBeCloseTo(0.75, 5);
+  });
+
+  it('has an exact 45 degree miter at the inner edge', () => {
+    const p = geo.getAttribute('position');
+    let n = 0;
+    for (let i = 0; i < p.count; i++) {
+      if (Math.abs(p.getY(i) - 1.5) < 1e-6) {
+        expect(Math.abs(p.getX(i))).toBeCloseTo(10.375, 5);
+        n++;
+      }
+    }
+    expect(n).toBeGreaterThan(0);
+  });
+
+  it('is outward wound (positive signed volume equal to the exact volume)', () => {
+    const p = geo.getAttribute('position');
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    let vol = 0;
+    for (let i = 0; i < p.count; i += 3) {
+      a.fromBufferAttribute(p, i); b.fromBufferAttribute(p, i + 1); c.fromBufferAttribute(p, i + 2);
+      vol += a.dot(b.clone().cross(c)) / 6;
+    }
+    expect(vol).toBeCloseTo(21.31787, 4);
+  });
+});
+
+describe('buildFrameGroup', () => {
+  it('is centered with the outer size', () => {
+    const box = new THREE.Box3().setFromObject(build());
+    const size = box.getSize(new THREE.Vector3());
+    const c = box.getCenter(new THREE.Vector3());
+    expect(size.x).toBeCloseTo(23.75, 4);
+    expect(size.y).toBeCloseTo(27.75, 4);
+    expect(size.z).toBeCloseTo(0.75, 4);
+    expect(c.x).toBeCloseTo(0, 4);
+    expect(c.y).toBeCloseTo(0, 4);
+  });
+
+  it('contains the layer children and glass front at the rabbet depth', () => {
+    const g = build();
+    for (const n of ['glass', 'mat', 'art', 'backing', 'bar-top', 'bar-right', 'bar-bottom', 'bar-left']) {
+      expect(g.getObjectByName(n)).toBeDefined();
+    }
+    const box = new THREE.Box3().setFromObject(g.getObjectByName('glass')!);
+    expect(box.max.z).toBeCloseTo(0.46875, 5);
+  });
+
+  it('omits disabled layers', () => {
+    expect(build(f => { f.glass.enabled = false; }).getObjectByName('glass')).toBeUndefined();
+    expect(build(f => { f.mat.enabled = false; }).getObjectByName('mat')).toBeUndefined();
+  });
+
+  it('explode separates layers along +z', () => {
+    const spec = defaultFrame();
+    const g = buildFrameGroup(spec, computeFrame(spec), { explode: 1 });
+    const zOf = (n: string) => new THREE.Box3().setFromObject(g.getObjectByName(n)!).max.z;
+    expect(zOf('glass')).toBeGreaterThan(zOf('mat'));
+    expect(zOf('mat')).toBeGreaterThan(zOf('art'));
+    expect(zOf('art')).toBeGreaterThan(zOf('backing'));
+  });
+
+  it('does not throw on an impossible moulding', () => {
+    const g = build(f => { f.moulding.rabbetWidth = 1.5; f.moulding.rabbetDepth = 0.75; });
+    const box = new THREE.Box3().setFromObject(g);
+    for (const v of [...box.min.toArray(), ...box.max.toArray()]) expect(Number.isFinite(v)).toBe(true);
+  });
+});
