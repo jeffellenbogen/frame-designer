@@ -155,11 +155,13 @@ export class Viewport {
   exportPng(): string {
     const shown = this.outline.visible;
     this.outline.visible = false;
-    this.renderer.render(this.scene, this.camera);
-    const url = this.renderer.domElement.toDataURL('image/png');
-    this.outline.visible = shown;
-    this.renderer.render(this.scene, this.camera);
-    return url;
+    try {
+      this.renderer.render(this.scene, this.camera);
+      return this.renderer.domElement.toDataURL('image/png');
+    } finally {
+      this.outline.visible = shown;
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   dispose(): void {

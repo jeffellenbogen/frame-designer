@@ -126,8 +126,10 @@ export function disposeFrameGroup(group: THREE.Object3D): void {
 function buildArt(spec: FrameSpec, pw: number, ph: number, zCenter: number): THREE.Mesh {
   const w = spec.mat.enabled ? Math.min(spec.art.width, pw) : pw;
   const h = spec.mat.enabled ? Math.min(spec.art.height, ph) : ph;
-  // The art lies a few thousandths in front of the backing: pull it forward in the depth test so it never
-  // z-fights the backing, and keep it out of the shadow pass (no acne on a sheet that thin).
+  // The art lies a few thousandths in front of the backing. The polygon offset pulls it forward in the depth
+  // test so it doesn't z-fight the backing; this only helps the close-up, because the main viewport's
+  // logarithmic depth buffer writes its own depth and overrides it. Keep it out of the shadow pass too
+  // (no acne on a sheet that thin).
   const material = new THREE.MeshStandardMaterial({
     color: PLACEHOLDER_ART, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
   });
