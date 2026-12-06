@@ -178,6 +178,11 @@ export class Closeup {
     const dist = Math.max(fitH / (2 * t), fitW / (2 * t * this.camera.aspect));
     this.camera.position.copy(target).addScaledVector(dir, dist);
     this.camera.lookAt(target);
+    // Depth precision scales with the near plane; a near plane tied to the distance keeps the
+    // thin layers (art on backing, mat on art) from z-fighting when a large frame pushes the camera back.
+    this.camera.near = Math.max(0.05, dist / 100);
+    this.camera.far = dist * 4 + Math.max(W, H) * 2;
+    this.camera.updateProjectionMatrix();
   }
 
   private resize(): void {

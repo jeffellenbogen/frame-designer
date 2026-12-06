@@ -63,11 +63,12 @@ function lighten(color: string): THREE.Color {
   return new THREE.Color(color).lerp(new THREE.Color('#ffffff'), 0.6);
 }
 
-function buildMat(spec: FrameSpec, dims: FrameDims, zFront: number): THREE.Mesh {
-  const pw = dims.package.width, ph = dims.package.height, t = dims.layers.mat ?? 0;
+/** `pw` × `ph` is the shown outer size (the package, clamped to the drawn rabbet); the window stays where dims put it. */
+function buildMat(spec: FrameSpec, dims: FrameDims, zFront: number, pw: number, ph: number): THREE.Mesh {
+  const t = dims.layers.mat ?? 0;
   const off = dims.matWindowOffset!, win = dims.matWindow!;
-  const x0 = -pw / 2 + off.left, x1 = x0 + win.width;
-  const y1 = ph / 2 - off.top, y0 = y1 - win.height;
+  const x0 = -dims.package.width / 2 + off.left, x1 = x0 + win.width;
+  const y1 = dims.package.height / 2 - off.top, y0 = y1 - win.height;
 
   const shape = rectShape(-pw / 2, -ph / 2, pw / 2, ph / 2);
   shape.holes.push(rectShape(x0, y0, x1, y1));
@@ -122,15 +123,19 @@ export function disposeFrameGroup(group: THREE.Object3D): void {
   });
 }
 
-function buildArt(spec: FrameSpec, dims: FrameDims, zCenter: number): THREE.Mesh {
-  const w = spec.mat.enabled ? spec.art.width : dims.package.width;
-  const h = spec.mat.enabled ? spec.art.height : dims.package.height;
-  const material = new THREE.MeshStandardMaterial({ color: PLACEHOLDER_ART, roughness: 0.9 });
+function buildArt(spec: FrameSpec, pw: number, ph: number, zCenter: number): THREE.Mesh {
+  const w = spec.mat.enabled ? Math.min(spec.art.width, pw) : pw;
+  const h = spec.mat.enabled ? Math.min(spec.art.height, ph) : ph;
+  // The art lies a few thousandths in front of the backing: pull it forward in the depth test so it never
+  // z-fights the backing, and keep it out of the shadow pass (no acne on a sheet that thin).
+  const material = new THREE.MeshStandardMaterial({
+    color: PLACEHOLDER_ART, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
+  });
   if (spec.art.imageDataUrl) {
     material.map = getArtTexture(spec.art.imageDataUrl);
     material.color.set('#ffffff');
   }
-  const m = shadowed(new THREE.Mesh(new THREE.PlaneGeometry(w, h), material));
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(w, 0), Math.max(h, 0)), material);
   m.name = 'art';
   m.position.z = zCenter;
   return m;
@@ -159,7 +164,11 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
     group.add(bar);
   }
 
-  const pw = dims.package.width, ph = dims.package.height;
+  // An impossible rabbet (wider than the face) is drawn narrower than computed; keep the layers inside
+  // the drawn rabbet so they don't poke through the moulding, and the mat window and art stay in view.
+  const drawnRim = F - R;
+  const pw = Math.min(dims.package.width, Math.max(W - 2 * drawnRim, 0));
+  const ph = Math.min(dims.package.height, Math.max(H - 2 * drawnRim, 0));
   const e = opts.explode ?? 0;
   const present = [dims.layers.glass !== null && spec.glass.enabled, dims.matWindow !== null && dims.matWindowOffset !== null && spec.mat.enabled, true, true];
   // backing stays put; each present layer in front of it steps forward by one more e
@@ -174,17 +183,18 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
       color: '#ffffff', transmission: 0.9, roughness: 0.05, transparent: true, opacity: 0.25, thickness: t,
     });
     const glass = box('glass', pw, ph, t, z, glassMat);
+    glass.castShadow = false; // clear glass must not shade the mat and art
     glass.position.z += offsets[0];
     group.add(glass);
     z -= t;
   }
   if (present[1]) {
-    const mat = buildMat(spec, dims, z);
+    const mat = buildMat(spec, dims, z, pw, ph);
     mat.position.z += offsets[1];
     group.add(mat);
     z -= dims.layers.mat ?? 0;
   }
-  const art = buildArt(spec, dims, z - dims.layers.art / 2);
+  const art = buildArt(spec, pw, ph, z - dims.layers.art / 2);
   art.position.z += offsets[2];
   group.add(art);
   z -= dims.layers.art;

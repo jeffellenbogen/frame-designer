@@ -85,6 +85,34 @@ describe('buildFrameGroup', () => {
     expect(zOf('art')).toBeGreaterThan(zOf('backing'));
   });
 
+  it('keeps glass out of the shadow pass and the art from z-fighting or self-shadowing', () => {
+    const g = build();
+    expect(g.getObjectByName('glass')!.castShadow).toBe(false);
+    const art = g.getObjectByName('art') as THREE.Mesh;
+    expect(art.castShadow).toBe(false);
+    expect(art.receiveShadow).toBe(false);
+    expect((art.material as THREE.Material).polygonOffset).toBe(true);
+  });
+
+  it('keeps the layers inside the drawn rabbet when the rabbet is wider than the face', () => {
+    const spec = defaultFrame();
+    spec.moulding.rabbetWidth = 3;
+    const dims = computeFrame(spec);
+    expect(dims.warnings.some(w => w.code === 'rabbet-too-wide')).toBe(true);
+    const g = buildFrameGroup(spec, dims);
+    // drawn rabbet is 0.9 of the 1.5 face, so the drawn opening is outer - 2 * 0.15
+    const maxW = dims.outer.width - 0.3, maxH = dims.outer.height - 0.3;
+    const boxOf = (n: string) => new THREE.Box3().setFromObject(g.getObjectByName(n)!);
+    for (const n of ['glass', 'mat', 'art', 'backing']) {
+      const size = boxOf(n).getSize(new THREE.Vector3());
+      expect(size.x).toBeLessThanOrEqual(maxW + 1e-6);
+      expect(size.y).toBeLessThanOrEqual(maxH + 1e-6);
+    }
+    expect(boxOf('art').getSize(new THREE.Vector3()).x).toBeCloseTo(16, 6);
+    expect(boxOf('art').min.z).toBeGreaterThan(boxOf('backing').max.z);
+    expect(boxOf('backing').min.z).toBeGreaterThanOrEqual(0);
+  });
+
   it('does not throw on an impossible moulding', () => {
     const g = build(f => { f.moulding.rabbetWidth = 1.5; f.moulding.rabbetDepth = 0.75; });
     const box = new THREE.Box3().setFromObject(g);

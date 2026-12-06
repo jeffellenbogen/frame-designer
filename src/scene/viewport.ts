@@ -62,7 +62,8 @@ export class Viewport {
   private fitKey = '';
 
   constructor(private container: HTMLElement) {
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    // Logarithmic depth: the wall view puts the camera hundreds of inches from layers a few thousandths apart.
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true, logarithmicDepthBuffer: true });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -72,6 +73,7 @@ export class Viewport {
     this.light.castShadow = true;
     this.light.shadow.mapSize.set(2048, 2048);
     this.light.shadow.bias = -0.0005;
+    this.light.shadow.normalBias = 0.02; // inches; keeps flat faces from shadowing themselves in patches
 
     this.outline = new THREE.LineLoop(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: ACCENT }));
     this.outline.visible = false;
@@ -107,8 +109,7 @@ export class Viewport {
       let e = this.entries.get(spec.id);
       if (!e || e.sig !== sig) {
         if (e) { this.scene.remove(e.group); disposeFrameGroup(e.group); }
-        const group = buildFrameGroup(spec, dims);
-        group.traverse(o => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+        const group = buildFrameGroup(spec, dims); // the builder decides which parts cast and receive shadows
         this.scene.add(group);
         e = { group, sig, spec, dims };
         this.entries.set(spec.id, e);
