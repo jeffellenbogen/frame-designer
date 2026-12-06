@@ -133,7 +133,8 @@ export class Viewport {
     const yaw = v === 'angle' ? (35 * Math.PI) / 180 : 0;
     const pitch = v === 'angle' ? (10 * Math.PI) / 180 : 0;
     const dir = new THREE.Vector3(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch));
-    const dist = this.fitDistance(w, h);
+    // turned 35 degrees, the near edge looms larger than the flat fit allows for, so step back a little
+    const dist = this.fitDistance(w, h) * (v === 'angle' ? 1.15 : 1);
     const toPos = center.clone().addScaledVector(dir, dist);
     if (v === 'orbit') {
       // keep the camera and its current look-at target exactly as they are
@@ -254,6 +255,8 @@ export class Viewport {
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    // the fit distance depends on the aspect, so a fixed view re-fits when the stage changes size
+    if (this.view !== 'orbit' && !this.drag) this.setView(this.view, true);
   }
 
   private tick = (): void => {
