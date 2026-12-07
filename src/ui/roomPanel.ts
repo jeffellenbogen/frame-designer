@@ -88,7 +88,7 @@ export function renderRoomPanel(deps: RoomPanelDeps): HTMLElement {
     'Room',
     thumbnail(deps.photo),
     el('p', 'room-walls', `Walls: ${formatInches(room.wallHeight)} tall · left ${formatInches(room.leftWidth)} · right ${formatInches(room.rightWidth)}`),
-    el('p', `room-status${ok ? ' ok' : ''}`, ok ? 'Calibrated' : 'Not calibrated yet'),
+    el('p', `room-status${ok ? ' ok' : ''}`, ok ? `Calibrated · scale from ${formatInches(room.wallHeight)} wall height` : 'Not calibrated yet'),
     actions,
   );
 }

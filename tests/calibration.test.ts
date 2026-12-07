@@ -164,4 +164,29 @@ describe('solveRoom', () => {
     expect(r.warnings).toHaveLength(1);
     expect(ok(solve(clean, lens)).warnings).toHaveLength(0);
   });
+  it('warns when the two floor lines disagree', () => {
+    const shifted = clean.rightFloor!.map((p) => ({ x: p.x, y: p.y + 20 })) as Segment;
+    const r = ok(solve({ ...clean, rightFloor: shifted }));
+    expect(r.warnings.some((m) => m.includes('floor lines disagree'))).toBe(true);
+    expect(ok(solve(clean)).warnings.some((m) => m.includes('floor lines disagree'))).toBe(false);
+  });
+  it('flags four lines that cannot form a square corner', () => {
+    // Right floor line re-drawn 1 rad off, 150 px lower: its vanishing point no longer pairs with the left wall's.
+    const rf = clean.rightFloor!;
+    const mid = { x: (rf[0].x + rf[1].x) / 2, y: (rf[0].y + rf[1].y) / 2 + 150 };
+    const half = Math.hypot(rf[1].x - rf[0].x, rf[1].y - rf[0].y) / 2;
+    const ang = Math.atan2(rf[1].y - rf[0].y, rf[1].x - rf[0].x) + 1;
+    const bad: Lines = {
+      ...clean,
+      rightFloor: [
+        { x: mid.x - half * Math.cos(ang), y: mid.y - half * Math.sin(ang) },
+        { x: mid.x + half * Math.cos(ang), y: mid.y + half * Math.sin(ang) },
+      ],
+    };
+    const withLens = ok(solve(bad, lens));
+    expect(withLens.warnings.some((m) => m.includes('square corner'))).toBe(true);
+    const r = solve(bad, null);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.reason).toContain('square corner');
+  });
 });

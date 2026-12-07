@@ -1,4 +1,5 @@
 import type { Pt, RoomLineId, RoomSetup, Segment } from '../model/types';
+import { formatInches } from '../units';
 import { worldToWall, type RoomDims, type RoomWall, type Vec3 } from './roomGeometry';
 
 export interface RoomCamera {
@@ -33,6 +34,7 @@ const normalize = (a: Vec3): Vec3 => scale(a, 1 / Math.hypot(a[0], a[1], a[2]));
 const finite = (v: number[]) => v.every(Number.isFinite);
 
 const BAD_CORNER = "These lines don't form a corner — check that each line is on the wall it's named for.";
+const NOT_SQUARE = "These lines don't fit a square corner — check each line is on the wall it's named for.";
 const fail = (reason: string, missing: RoomLineId[] = []): SolveResult => ({ ok: false, reason, missing });
 
 function toCamera(cam: RoomCamera, p: Vec3): Vec3 {
@@ -126,10 +128,10 @@ export function solveRoom(input: SolveInput): SolveResult {
     const a: Pt = { x: vpL[0] / vpL[2] - cx, y: vpL[1] / vpL[2] - cy };
     const b: Pt = { x: vpR[0] / vpR[2] - cx, y: vpR[1] / vpR[2] - cy };
     const f2 = -(a.x * b.x + a.y * b.y);
+    const limit = 3 * Math.hypot(w, h);
+    const wellConditioned = Math.hypot(a.x, a.y) <= limit && Math.hypot(b.x, b.y) <= limit;
     if (f2 > 0 && Number.isFinite(f2)) {
       lineF = Math.sqrt(f2);
-      const limit = 3 * Math.hypot(w, h);
-      const wellConditioned = Math.hypot(a.x, a.y) <= limit && Math.hypot(b.x, b.y) <= limit;
       if (wellConditioned || f35px === null) {
         f = lineF;
         if (!wellConditioned) {
@@ -138,6 +140,10 @@ export function solveRoom(input: SolveInput): SolveResult {
           warnings.push('The lens value you entered disagrees with the lines by more than 15%; using the value solved from the lines.');
         }
       }
+    } else if (f2 <= 0 && wellConditioned) {
+      // Four lines whose vanishing points can't belong to perpendicular walls (usually a line on the wrong wall).
+      if (f35px === null) return fail(NOT_SQUARE);
+      warnings.push(NOT_SQUARE);
     }
   }
   if (f === null) {
@@ -197,6 +203,9 @@ export function solveRoom(input: SolveInput): SolveResult {
     const hOf = (l: Vec3) => { const n = planeNormal(l, f!); return dot(n, rTop) / dot(n, up); };
     floorAgreement = (wallHeight * Math.abs(hOf(lLF) - hOf(lRF))) / hh;
     if (!Number.isFinite(floorAgreement)) floorAgreement = null;
+    else if (floorAgreement > 1) {
+      warnings.push(`The two floor lines disagree by ${formatInches(floorAgreement)} — check that both follow where the baseboard meets the floor.`);
+    }
   }
   return {
     ok: true,

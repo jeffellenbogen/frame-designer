@@ -480,11 +480,11 @@
 
 **What the overlay contains:**
 - **Side column**, in this order:
-  1. A short instruction: "Drag along any straight stretch of each line where the wall meets the ceiling or the floor/baseboard. Both ceiling lines and one floor line are required; the fourth improves accuracy."
+  1. A short instruction: "Drag along any straight stretch of each line: where the wall meets the ceiling, and where the baseboard meets the floor (its bottom edge, not its top). Both ceiling lines and one floor line are required; the fourth improves accuracy."
   2. Four line rows, in `ROOM_LINE_IDS` order. Each row has a color chip, a name ("Left wall · ceiling", "Left wall · floor", "Right wall · ceiling", "Right wall · floor"), the state ("set" or "not set"), and a Clear button. Clicking a row selects it.
      - Colors: left ceiling `#e8590c`, left floor `#f59f00`, right ceiling `#1c7ed6`, right floor `#15aabf`.
   3. Fields:
-     - "Wall height", "Left wall width", "Right wall width": `inchField`, positive.
+     - "Wall height (floor to ceiling)", "Left wall width", "Right wall width": `inchField`, positive.
      - "Lens (35 mm equivalent)": `numberField`, in mm, blank allowed (empty = null). The note reads "From the photo: 14 mm", or "Not in the photo".
   4. Status, from `solveRoom`:
      - the missing lines or the error reason; or
@@ -611,7 +611,7 @@
 - [ ] **Step 3: Controller's manual check in the browser** (`.claude/launch.json` config `frame-designer`):
   1. Create a new Room photo project. Choose `Living Room location.JPG` from the project root (iPhone 15 ultra-wide, EXIF 14 mm, 4032 × 3024).
   2. Enter wall height 92 1/2", left wall 144" and right wall 94".
-  3. Draw the left ceiling line along the top of the left wall, the right ceiling line along the top of the right wall, the right floor line along the top of the right baseboard, and a left floor line on any visible stretch of the left wall's baseboard.
+  3. Draw the left ceiling line along the top of the left wall, the right ceiling line along the top of the right wall, the right floor line where the right baseboard meets the floor, and a left floor line where any visible stretch of the left baseboard meets the floor.
   4. Expect:
      - "Calibrated".
      - The solved lens within 15% of 14 mm.

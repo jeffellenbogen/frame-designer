@@ -26,8 +26,8 @@ export const LINE_NAMES: Record<RoomLineId, string> = {
 };
 
 const INSTRUCTION =
-  'Drag along any straight stretch of each line where the wall meets the ceiling or the floor/baseboard. ' +
-  'Both ceiling lines and one floor line are required; the fourth improves accuracy.';
+  'Drag along any straight stretch of each line: where the wall meets the ceiling, and where the baseboard meets the floor ' +
+  '(its bottom edge, not its top). Both ceiling lines and one floor line are required; the fourth improves accuracy.';
 const HIT_RADIUS = 10;     // canvas px
 const MIN_LENGTH = 10;     // photo px
 const LOUPE_SIZE = 160;    // canvas px
@@ -96,10 +96,12 @@ export function openCalibrator(deps: CalibratorDeps): () => void {
 
   const dims = el('div', 'cal-fields');
   const num = (key: 'wallHeight' | 'leftWidth' | 'rightWidth') => (v: number) => { room[key] = v; changed(); };
+  // Commit on Enter/blur: each commit re-clamps every frame's placement to the wall, so half-typed values must not count.
+  const opts = { positive: true, commit: 'change' } as const;
   dims.append(
-    inchField('Wall height', room.wallHeight, num('wallHeight'), { positive: true }),
-    inchField('Left wall width', room.leftWidth, num('leftWidth'), { positive: true }),
-    inchField('Right wall width', room.rightWidth, num('rightWidth'), { positive: true }),
+    inchField('Wall height (floor to ceiling)', room.wallHeight, num('wallHeight'), opts),
+    inchField('Left wall width', room.leftWidth, num('leftWidth'), opts),
+    inchField('Right wall width', room.rightWidth, num('rightWidth'), opts),
     lensField(),
   );
 
@@ -118,20 +120,25 @@ export function openCalibrator(deps: CalibratorDeps): () => void {
   }
 
   const done = button('Done', () => close(), 'btn btn-primary cal-done');
-  side.append(el('h2', 'cal-title', 'Calibrate room'), el('p', 'cal-instruction', INSTRUCTION), list, dims, status, previews, done);
+  side.append(el('h2', 'cal-title', 'Calibrate room'), el('p', 'cal-instruction', INSTRUCTION), dims, list, status, previews, done);
   overlay.append(side, stage);
 
   function lensField(): HTMLElement {
-    const f = numberField('Lens (35 mm equivalent)', room.focal35 ?? 0, (n) => { room.focal35 = n; changed(); }, { min: 1 });
+    // numberField only flags invalid text on input; the value itself commits on change/blur.
+    const f = numberField('Lens (35 mm equivalent)', room.focal35 ?? 0, () => {}, { min: 1 });
     const input = f.querySelector('input')!;
     if (room.focal35 === null) input.value = '';
     input.inputMode = 'decimal';
     input.placeholder = 'Unknown';
-    // numberField rejects blank; here blank means "unknown" (null).
     input.addEventListener('input', () => {
-      if (input.value.trim() !== '') return;
-      f.classList.remove('invalid');
-      room.focal35 = null;
+      if (input.value.trim() === '') f.classList.remove('invalid'); // blank means "unknown"
+    });
+    input.addEventListener('change', () => {
+      const t = input.value.trim();
+      const n = Number(t);
+      if (t === '') room.focal35 = null;
+      else if (Number.isFinite(n) && n >= 1) room.focal35 = n;
+      else return;
       changed();
     });
     const unit = el('span', 'cal-unit', 'mm');
@@ -163,6 +170,10 @@ export function openCalibrator(deps: CalibratorDeps): () => void {
     status.append(el('p', 'cal-status-main', 'Calibrated'));
     const all4 = ROOM_LINE_IDS.every((id) => room.lines[id]);
     if (all4 && solve.solvedFocal35 !== null) status.append(el('p', 'cal-status-sub', `Lens solved: ${solve.solvedFocal35.toFixed(1)} mm`));
+    status.append(el('p', 'cal-status-sub', `Scale from wall height ${formatInches(room.wallHeight)} — check it's measured`));
+    if (solve.solvedFocal35 === null && room.focal35 !== null) {
+      status.append(el('p', 'cal-status-sub', `Using lens ${Math.round(room.focal35 * 10) / 10} mm — draw the fourth line for best accuracy`));
+    }
     if (solve.floorAgreement !== null) status.append(el('p', 'cal-status-sub', `Floor lines agree within ${formatInches(solve.floorAgreement)}`));
     for (const w of solve.warnings) status.append(el('p', 'cal-status-warn', w));
   }

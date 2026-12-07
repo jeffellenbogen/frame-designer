@@ -46,7 +46,7 @@ describe('room panel', () => {
   it('reads "Calibrated" with clean lines from the truth camera, and lists the walls', () => {
     const cam = lookCamera([80, 62, 110], [20, 48, 25], 0.03, 1000, W, H);
     const { root } = render(roomProject(projectLines(cam)));
-    expect(root.querySelector('.room-status')?.textContent).toBe('Calibrated');
+    expect(root.querySelector('.room-status')?.textContent).toBe('Calibrated · scale from 92 1/2" wall height');
     const walls = root.querySelector('.room-walls')?.textContent ?? '';
     expect(walls).toContain('92 1/2"');
     expect(walls).toBe('Walls: 92 1/2" tall · left 144" · right 94"');

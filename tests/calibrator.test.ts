@@ -130,6 +130,41 @@ describe('calibration overlay', () => {
     expect(text).toContain('Calibrated');
     expect(text).toMatch(/Lens solved: \d+\.\d mm/);
     expect(text).toContain('Floor lines agree within');
+    expect(text).toContain('Scale from wall height 92 1/2" — check it\'s measured');
+    expect(text).not.toContain('Using lens');
+  });
+
+  it('says which lens a three-line solve uses', () => {
+    const room = makeRoom();
+    const cam = lookCamera([80, 62, 110], [20, 48, 25], 0.03, 1000, W, H);
+    room.lines = projectLines(cam);
+    delete room.lines.rightFloor;
+    open(room);
+    expect(document.querySelector('.cal-status')!.textContent).toContain('Using lens 14 mm — draw the fourth line for best accuracy');
+  });
+
+  it('commits a wall height only on change, not per keystroke', () => {
+    const { room, onChange } = open();
+    const field = [...document.querySelectorAll<HTMLElement>('.field')].find((f) => f.textContent?.includes('Wall height (floor to ceiling)'))!;
+    const input = field.querySelector('input')!;
+    for (const v of ['9', '92']) {
+      input.value = v;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(onChange).not.toHaveBeenCalled();
+    expect(room.wallHeight).toBe(92.5);
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(room.wallHeight).toBe(92);
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('puts the measurements above the line rows and gives the baseboard-bottom instruction', () => {
+    open();
+    const side = document.querySelector('.cal-side')!;
+    const fields = side.querySelector('.cal-fields')!;
+    const lines = side.querySelector('.cal-lines')!;
+    expect(fields.compareDocumentPosition(lines) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(side.querySelector('.cal-instruction')!.textContent).toContain('its bottom edge, not its top');
   });
 
   it('treats a blank lens as unknown and shows the photo value', () => {
@@ -139,6 +174,8 @@ describe('calibration overlay', () => {
     const input = lens.querySelector('input')!;
     input.value = '';
     input.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(room.focal35).toBe(14);
+    input.dispatchEvent(new Event('change', { bubbles: true }));
     expect(room.focal35).toBeNull();
     expect(lens.classList.contains('invalid')).toBe(false);
     expect(onChange).toHaveBeenCalled();
