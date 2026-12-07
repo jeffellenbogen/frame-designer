@@ -1,0 +1,15 @@
+{
+  "name": "Frame Designer",
+  "short_name": "Frames",
+  "description": "Design wood picture frames at true scale and get the shop numbers.",
+  "start_url": ".",
+  "scope": ".",
+  "display": "standalone",
+  "background_color": "#f4f3ef",
+  "theme_color": "#6b4a33",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
