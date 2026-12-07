@@ -52,7 +52,7 @@ export function defaultFrame(): FrameSpec {
   return {
     id: crypto.randomUUID(),
     name: 'Frame 1',
-    art: { width: 16, height: 20, thickness: 0.01, imageDataUrl: null },
+    art: { width: 16, height: 20, thickness: 0.01, imageKey: null },
     mat: { enabled: true, reveal: 2.5, revealBottom: 2.5, overlap: 0.125, thickness: 0.055, color: MAT_COLORS[0].value },
     glass: { enabled: true, thickness: 0.09 },
     backing: { thickness: 0.1875 },
@@ -66,7 +66,7 @@ export function defaultProject(mode: ProjectMode): Project {
   const now = new Date().toISOString();
   const frame = defaultFrame();
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     id: crypto.randomUUID(),
     name: 'Untitled project',
     mode,

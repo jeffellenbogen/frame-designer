@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { vi } from 'vitest';
-import { buildMiteredBar, mouldingProfile, buildFrameGroup, disposeFrameGroup, getArtTexture } from '../src/scene/frameMesh';
+import { buildMiteredBar, mouldingProfile, buildFrameGroup, disposeFrameGroup, getArtTexture, setArtSource } from '../src/scene/frameMesh';
 import { defaultFrame } from '../src/model/defaults';
 import { computeFrame } from '../src/calc/frameGeometry';
 
@@ -121,8 +121,9 @@ describe('buildFrameGroup', () => {
 });
 
 describe('texture cache and disposal', () => {
-  const url = 'data:image/png;base64,AAAA';
-  const withArt = (f: ReturnType<typeof defaultFrame>) => { f.art.imageDataUrl = url; };
+  const key = 'art-key-1';
+  setArtSource(async k => (k === key ? new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }) : null));
+  const withArt = (f: ReturnType<typeof defaultFrame>) => { f.art.imageKey = key; };
 
   it('reuses the same Texture across builds', () => {
     const a = build(withArt).getObjectByName('art') as THREE.Mesh;
@@ -136,7 +137,7 @@ describe('texture cache and disposal', () => {
     const g = build(withArt);
     const bar = g.getObjectByName('bar-top') as THREE.Mesh;
     const geoSpy = vi.spyOn(bar.geometry, 'dispose');
-    const texSpy = vi.spyOn(getArtTexture(url), 'dispose');
+    const texSpy = vi.spyOn(getArtTexture(key), 'dispose');
     disposeFrameGroup(g);
     expect(geoSpy).toHaveBeenCalled();
     expect(texSpy).not.toHaveBeenCalled();

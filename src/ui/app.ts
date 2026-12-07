@@ -2,6 +2,7 @@ import type { FrameDims, FrameSpec, Project, ProjectMode } from '../model/types'
 import { defaultFrame } from '../model/defaults';
 import { createStore } from '../model/store';
 import { createPhotoStore } from '../model/photoStore';
+import { setArtSource } from '../scene/frameMesh';
 import { computeFrame } from '../calc/frameGeometry';
 import { clampPlacement, wallSizeFor } from '../scene/placement';
 import { Viewport, type ViewName } from '../scene/viewport';
@@ -16,7 +17,8 @@ import { openShopSheetView } from './shopSheet';
 import { createUndoController } from './undo';
 import { renderDerived, renderWarnings } from './derivedPanel';
 import {
-  NEW_NAME, downloadFile, initialProject, isUsableProject, newProject, openProjectsDialog, rememberLast, safeFilename,
+  NEW_NAME, downloadFile, initialProject, isUsableProject, migrateStoredProjects, newProject, openProjectsDialog,
+  rememberLast, safeFilename,
 } from './projectList';
 
 const SAVE_MS = 500;
@@ -50,9 +52,11 @@ function segmented<T extends string>(items: { label: string; value: T; disabled?
   return { el: root, set };
 }
 
-export function mountApp(root: HTMLElement): void {
+export async function mountApp(root: HTMLElement): Promise<void> {
   const store = createStore(localStorage);
   const photos = createPhotoStore();
+  setArtSource(k => photos.get(k));
+  await migrateStoredProjects(store, photos);
   let project = initialProject(store);
   let dims = new Map<string, FrameDims>();
   let form: FrameForm | null = null;
@@ -349,7 +353,7 @@ export function mountApp(root: HTMLElement): void {
     const f = selected();
     const d = f ? dims.get(f.id) : undefined;
     if (f && d) {
-      form = renderFrameForm(project, f, d, () => commit());
+      form = renderFrameForm(project, f, d, () => commit(), photos);
       left.append(form.el);
     } else {
       left.append(el('p', 'empty empty-panel', 'No frames yet. Add one to start designing.'));

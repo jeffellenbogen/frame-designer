@@ -5,6 +5,9 @@ import {
   button, checkField, el, inchField, presetInchField, section, selectField, setFieldDisabled, setFieldValue, swatchField,
 } from './fields';
 import { downscaleImage } from './image';
+import { artImageUrl } from '../scene/frameMesh';
+import { dataUrlToBlob } from '../model/projectPhotos';
+import type { PhotoStore } from '../model/photoStore';
 
 export interface FrameForm {
   el: HTMLElement;
@@ -18,7 +21,7 @@ function pair(...fields: HTMLElement[]): HTMLElement {
   return r;
 }
 
-function artworkSection(f: FrameSpec, onChange: () => void): HTMLElement {
+function artworkSection(f: FrameSpec, onChange: () => void, photos: PhotoStore): HTMLElement {
   const thumb = el('div', 'art-thumb');
   const status = el('p', 'art-status');
   const file = el('input');
@@ -26,15 +29,21 @@ function artworkSection(f: FrameSpec, onChange: () => void): HTMLElement {
   file.accept = 'image/*';
   file.hidden = true;
   const clear = button('Clear', () => {
-    f.art.imageDataUrl = null;
+    f.art.imageKey = null;
     paint();
     onChange();
   }, 'btn btn-quiet');
   const paint = () => {
-    thumb.style.backgroundImage = f.art.imageDataUrl ? `url("${f.art.imageDataUrl}")` : '';
-    thumb.classList.toggle('has-image', !!f.art.imageDataUrl);
-    thumb.textContent = f.art.imageDataUrl ? '' : 'No image — a neutral placeholder is shown';
-    clear.hidden = !f.art.imageDataUrl;
+    const key = f.art.imageKey;
+    thumb.style.backgroundImage = '';
+    thumb.classList.toggle('has-image', !!key);
+    thumb.textContent = key ? '' : 'No image — a neutral placeholder is shown';
+    clear.hidden = !key;
+    if (key) {
+      void artImageUrl(key).then(url => {
+        if (url && f.art.imageKey === key) thumb.style.backgroundImage = `url("${url}")`;
+      });
+    }
   };
   file.addEventListener('change', async () => {
     const picked = file.files?.[0];
@@ -43,7 +52,7 @@ function artworkSection(f: FrameSpec, onChange: () => void): HTMLElement {
     status.textContent = 'Loading image…';
     status.className = 'art-status';
     try {
-      f.art.imageDataUrl = await downscaleImage(picked);
+      f.art.imageKey = await photos.put(dataUrlToBlob(await downscaleImage(picked)));
       status.textContent = '';
       paint();
       onChange();
@@ -127,12 +136,12 @@ function mouldingSection(f: FrameSpec, dims: () => FrameDims, onChange: () => vo
 }
 
 /** The selected frame's parameter sections. Built once per selection; edits mutate `frame` and call onChange. */
-export function renderFrameForm(project: Project, frame: FrameSpec, dims: FrameDims, onChange: () => void): FrameForm {
+export function renderFrameForm(project: Project, frame: FrameSpec, dims: FrameDims, onChange: () => void, photos: PhotoStore): FrameForm {
   const root = el('div', 'frame-form');
   let current = dims; // latest dims from refresh(), so Auto-off starts from the depth on screen
   const moulding = mouldingSection(frame, () => current, onChange);
   root.append(
-    artworkSection(frame, onChange),
+    artworkSection(frame, onChange, photos),
     matSection(frame, onChange),
     glassSection(frame, onChange),
     section('Backing', presetInchField('Thickness', BACKING_THICKNESS, frame.backing.thickness, n => {

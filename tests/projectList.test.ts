@@ -98,6 +98,43 @@ describe('importProjectWithPhotos', () => {
     expect(project.room!.photo.key).toBe('new-1');
     expect(photos.blobs.size).toBe(1);
   });
+
+  it('embeds art keys and re-keys them on import', async () => {
+    const photos = memoryPhotos();
+    const key = await photos.put(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+    const p = defaultProject('wall');
+    p.frames[0].art.imageKey = key;
+    const json = exportProject(p, await embeddedPhotos(p, photos));
+    const { project } = await importProjectWithPhotos(json, photos);
+    const k2 = project.frames[0].art.imageKey!;
+    expect(k2).not.toBe(key);
+    expect(await bytesOf((await photos.get(k2))!)).toEqual([1, 2, 3]);
+  });
+
+  it('clears artwork whose image is not in the file', async () => {
+    const p = defaultProject('wall');
+    p.frames[0].art.imageKey = 'gone';
+    const { project } = await importProjectWithPhotos(exportProject(p), memoryPhotos());
+    expect(project.frames[0].art.imageKey).toBeNull();
+  });
+
+  it('moves a v1 file\'s data-URL artwork into the store', async () => {
+    const p = defaultProject('wall') as unknown as { schemaVersion: number; frames: { art: Record<string, unknown> }[] };
+    p.schemaVersion = 1;
+    delete p.frames[0].art.imageKey;
+    p.frames[0].art.imageDataUrl = 'data:image/png;base64,AQID';
+    const photos = memoryPhotos();
+    const { project } = await importProjectWithPhotos(JSON.stringify({ project: p }), photos);
+    expect(project.schemaVersion).toBe(2);
+    expect(await bytesOf((await photos.get(project.frames[0].art.imageKey!))!)).toEqual([1, 2, 3]);
+  });
+
+  it('referencedPhotoKeys includes art keys', () => {
+    const p = defaultProject('wall');
+    p.frames[0].art.imageKey = 'a1';
+    const store = { list: () => [{ id: p.id }], load: () => p } as unknown as Parameters<typeof referencedPhotoKeys>[0];
+    expect([...referencedPhotoKeys(store)]).toEqual(['a1']);
+  });
 });
 
 describe('embeddedPhotos with a mask', () => {

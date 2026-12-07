@@ -3,7 +3,7 @@ export type ProjectMode = 'room' | 'wall' | 'frame';
 export interface Size { width: number; height: number }
 export interface FrameSpec {
   id: string; name: string;
-  art: { width: number; height: number; thickness: number; imageDataUrl: string | null };
+  art: { width: number; height: number; thickness: number; imageKey: string | null };
   mat: { enabled: boolean; reveal: number; revealBottom: number; overlap: number; thickness: number; color: string };
   glass: { enabled: boolean; thickness: number };
   backing: { thickness: number };
@@ -24,7 +24,7 @@ export interface Board { id: string; label: string; nominal: Nominal; roughThick
 export interface ShopAllowances { thickness: number; widthPerStrip: number; ripKerf: number; length: number; sawKerf: number; endTrim: number }
 export type OrientationPref = 'auto' | 'face' | 'edge';
 export interface Project {
-  schemaVersion: 1; id: string; name: string; mode: ProjectMode; createdAt: string; updatedAt: string;
+  schemaVersion: 2; id: string; name: string; mode: ProjectMode; createdAt: string; updatedAt: string;
   wall: { width: number; height: number; color: string };
   frames: FrameSpec[]; selectedFrameId: string | null;
   boards: Board[]; allowances: ShopAllowances; sticks: 1 | 2; orientation: OrientationPref;

@@ -101,14 +101,39 @@ function buildMat(spec: FrameSpec, dims: FrameDims, zFront: number, pw: number, 
 }
 
 const textureCache = new Map<string, THREE.Texture>();
+const urlCache = new Map<string, Promise<string | null>>();
+let artSource: (key: string) => Promise<Blob | null> = async () => null;
 
-/** Loads once per data URL; the cache owns the texture, so it survives rebuilds and disposeFrameGroup. */
-export function getArtTexture(dataUrl: string): THREE.Texture {
-  let tex = textureCache.get(dataUrl);
+/** Where artwork blobs come from (the photo store). Set once at app start. */
+export function setArtSource(get: (key: string) => Promise<Blob | null>): void {
+  artSource = get;
+}
+
+/** An object URL for the stored artwork, made once per key; null when the photo is missing. */
+export function artImageUrl(key: string): Promise<string | null> {
+  let p = urlCache.get(key);
+  if (!p) {
+    p = artSource(key).then(b => (b ? URL.createObjectURL(b) : null), () => null);
+    urlCache.set(key, p);
+  }
+  return p;
+}
+
+/**
+ * One texture per photo key; the cache owns it, so it survives rebuilds and disposeFrameGroup.
+ * It starts empty and fills in when the blob has loaded.
+ */
+export function getArtTexture(key: string): THREE.Texture {
+  let tex = textureCache.get(key);
   if (!tex) {
-    tex = new THREE.TextureLoader().load(dataUrl, t => { t.needsUpdate = true; });
-    tex.colorSpace = THREE.SRGBColorSpace;
-    textureCache.set(dataUrl, tex);
+    const t = new THREE.Texture();
+    tex = t;
+    t.colorSpace = THREE.SRGBColorSpace;
+    textureCache.set(key, t);
+    void artImageUrl(key).then(url => {
+      if (!url) return;
+      new THREE.TextureLoader().load(url, loaded => { t.image = loaded.image; t.needsUpdate = true; });
+    });
   }
   return tex;
 }
@@ -133,8 +158,8 @@ function buildArt(spec: FrameSpec, pw: number, ph: number, zCenter: number): THR
   const material = new THREE.MeshStandardMaterial({
     color: PLACEHOLDER_ART, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
   });
-  if (spec.art.imageDataUrl) {
-    material.map = getArtTexture(spec.art.imageDataUrl);
+  if (spec.art.imageKey) {
+    material.map = getArtTexture(spec.art.imageKey);
     material.color.set('#ffffff');
   }
   const m = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(w, 0), Math.max(h, 0)), material);
