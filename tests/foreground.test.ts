@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createForegroundController } from '../src/ui/foreground';
+import { createForegroundController, REFIT_MS } from '../src/ui/foreground';
 import { pixelToWall, solveProjectRoom, type RoomCamera } from '../src/calc/calibration';
 import type { DepthMap } from '../src/calc/foreground';
 import { maskSize, type MaskImage } from '../src/calc/mask';
@@ -239,5 +239,119 @@ describe('foreground controller', () => {
     expect(u.viewport.setForeground).toHaveBeenLastCalledWith(null);
     expect(u.fg.status()).toEqual({ state: 'none' });
     expect(rejections).toEqual([]);
+  });
+
+  /** Moves one calibration line a little: still solvable, a different camera. */
+  function nudge(p: Project, dx: number): void {
+    const seg = p.room!.lines.rightFloor!;
+    p.room!.lines.rightFloor = [{ x: seg[0].x + dx, y: seg[0].y }, seg[1]];
+  }
+
+  /** Runs the debounce with fake timers, then lets the async store finish on real ones. */
+  async function settle(t: ReturnType<typeof setup>, steps: (() => void)[], ms: number): Promise<void> {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      for (const step of steps) { step(); t.fg.sync(); vi.advanceTimersByTime(ms); }
+    } finally { vi.useRealTimers(); }
+    await flush();
+  }
+
+  it('refits an auto-detected mask once, after calibration settles', async () => {
+    const p = roomProject();
+    const t = setup(p);
+    t.fg.sync();
+    await flush();
+    const old = p.room!.mask!;
+    expect(t.codec.toPng).toHaveBeenCalledTimes(1);
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    nudge(p, 0.1); t.fg.sync(); vi.advanceTimersByTime(REFIT_MS / 2);
+    nudge(p, 0.1); t.fg.sync(); vi.advanceTimersByTime(REFIT_MS - 1);
+    expect(t.codec.toPng).toHaveBeenCalledTimes(1); // still debouncing
+    t.fg.sync(); vi.advanceTimersByTime(1);
+    vi.useRealTimers();
+    await flush();
+
+    expect(t.estimate).toHaveBeenCalledTimes(1); // refit from the cached depth map
+    expect(t.codec.toPng).toHaveBeenCalledTimes(2);
+    const key = p.room!.mask!;
+    expect(key).not.toBe(old);
+    expect(t.photos.blobs.has(key)).toBe(true);
+    expect(t.photos.blobs.has(old)).toBe(false); // pruned
+    expect(t.changed).toHaveBeenCalledTimes(2);
+    expect(t.viewport.setForeground.mock.calls.at(-1)?.[0]?.key).toBe(key);
+
+    await settle(t, [() => {}], REFIT_MS * 2); // same camera: nothing more
+    expect(t.codec.toPng).toHaveBeenCalledTimes(2);
+    expect(rejections).toEqual([]);
+  });
+
+  it("doesn't refit a mask that isn't this session's auto fit", async () => {
+    const p = roomProject();
+    const t = setup(p);
+    t.fg.sync();
+    await flush();
+    const own = { ...t.codec.toPng.mock.calls[0][0] };
+    p.room!.mask = await t.photos.put(await t.codec.toPng(own)); // e.g. saved from the brush editor
+    const mine = p.room!.mask;
+    await settle(t, [() => nudge(p, 0.1)], REFIT_MS * 2);
+    expect(p.room!.mask).toBe(mine);
+    expect(t.codec.toPng).toHaveBeenCalledTimes(2); // only the two above
+  });
+
+  it("doesn't refit without a cached depth map (a new session)", async () => {
+    const p = roomProject();
+    const t = setup(p);
+    t.fg.sync();
+    await flush();
+    const key = p.room!.mask;
+    const fresh = createForegroundController({
+      project: () => p, photos: t.photos, store: { list: () => [] } as unknown as Store, viewport: t.viewport,
+      changed: vi.fn(), estimate: t.estimate, toPng: t.codec.toPng, fromPng: t.codec.fromPng,
+    });
+    fresh.sync();
+    await flush();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    nudge(p, 0.1); fresh.sync(); vi.advanceTimersByTime(REFIT_MS * 2);
+    vi.useRealTimers();
+    await flush();
+    expect(p.room!.mask).toBe(key);
+    expect(t.estimate).toHaveBeenCalledTimes(1);
+    expect(t.codec.toPng).toHaveBeenCalledTimes(1);
+  });
+
+  it('restarts a run dropped by a project switch when the project is reopened', async () => {
+    let finish!: (d: DepthMap) => void;
+    const first = roomProject();
+    const t = setup(first, () => new Promise((r) => { finish = r; }));
+    t.fg.sync();
+    await flush();
+    t.switchTo(defaultProject('wall'));
+    t.fg.sync();
+    const reopened = structuredClone(first); // loaded from the store: a new object, same photo
+    t.switchTo(reopened);
+    t.fg.sync();
+    expect(t.fg.line().textContent).toBe('Finding the foreground…');
+    const s = solveProjectRoom(first.room!);
+    if (s.ok) finish(synthDepth(s.camera));
+    await flush();
+    expect(first.room!.mask).toBeNull();
+    expect(reopened.room!.mask).toBeTruthy();
+    expect(t.fg.line().textContent).toBe('Foreground: detected');
+    expect(t.estimate).toHaveBeenCalledTimes(1); // reused the depth map
+    expect(rejections).toEqual([]);
+  });
+
+  it('reads as in progress, not detected, while a stored mask loads', async () => {
+    const p = roomProject();
+    const t = setup(p);
+    p.room!.mask = 'pending';
+    let give!: (b: Blob | null) => void;
+    t.photos.get = (k) => (k === 'pending' ? new Promise((r) => { give = r; }) : Promise.resolve(t.photos.blobs.get(k) ?? null));
+    t.fg.sync();
+    expect(t.fg.status()).toEqual({ state: 'detecting' });
+    give(null);
+    await flush();
+    expect(t.fg.status()).toEqual({ state: 'none' });
   });
 });

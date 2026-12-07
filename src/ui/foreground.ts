@@ -1,7 +1,7 @@
 import type { Project, RoomSetup } from '../model/types';
 import type { PhotoStore } from '../model/photoStore';
 import { solveProjectRoom } from '../calc/calibration';
-import { fitForeground } from '../calc/foreground';
+import { fitForeground, type DepthMap } from '../calc/foreground';
 import { maskSize, maskToRGBA, rgbaToMask, type MaskImage } from '../calc/mask';
 import { estimateDepth } from '../depth/depthModel';
 import { button, el } from './fields';
@@ -28,6 +28,12 @@ export interface ForegroundDeps {
 const MISSING = "The room photo isn't stored in this browser any more.";
 const FAILED = "Couldn't find the foreground.";
 const NONE: ForegroundStatus = { state: 'none' };
+/** How long calibration must stay still before an auto-detected mask is refitted to it. */
+export const REFIT_MS = 400;
+
+/** Everything solveProjectRoom (and so the fit) depends on. */
+const cameraSig = (r: RoomSetup) =>
+  JSON.stringify([r.lines, r.wallHeight, r.leftWidth, r.rightWidth, r.focal35, r.photo.width, r.photo.height]);
 
 function maskCanvas(m: MaskImage): HTMLCanvasElement {
   const c = document.createElement('canvas');
@@ -93,6 +99,12 @@ export function createForegroundController(deps: ForegroundDeps) {
   let loading: string | null = null;
   let shown: string | null | undefined; // undefined: nothing pushed yet
   let lineEl: HTMLElement | null = null;
+  let depthCache: { photoKey: string; depth: DepthMap } | null = null; // the latest model output, this session
+  let auto: { key: string; sig: string } | null = null;  // the mask this session fitted itself, and its camera
+  let refit: { sig: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  let refitting = false;
+
+  const current = (p: Project, photoKey: string) => deps.project() === p && p.room?.photo.key === photoKey;
 
   function show(m: Loaded | null): void {
     const key = m?.key ?? null;
@@ -126,40 +138,104 @@ export function createForegroundController(deps: ForegroundDeps) {
       const m = await fromPng(blob);
       if (m.width !== size.width || m.height !== size.height || m.data.length !== m.width * m.height) throw new Error('size');
       return asLoaded(key, m);
-    })().then((l) => { loaded = l; }, () => { unreadable.add(key); }).finally(() => {
+    })().then((l) => { if (deps.project().room?.mask === key) loaded = l; }, () => { unreadable.add(key); }).finally(() => {
       if (loading === key) loading = null;
       sync();
       update();
     });
   }
 
+  async function depthFor(photoKey: string): Promise<DepthMap> {
+    if (depthCache?.photoKey === photoKey) return depthCache.depth;
+    const blob = await deps.photos.get(photoKey);
+    if (!blob) throw new Error(MISSING);
+    const depth = await estimate(blob, (pr) => {
+      if (runs.get(photoKey)?.state === 'detecting') setRun(photoKey, { state: 'detecting', fraction: pr.phase === 'download' ? pr.fraction : undefined });
+    });
+    depthCache = { photoKey, depth };
+    return depth;
+  }
+
+  /** Fits the depth map to the room's current camera; throws with the reason when it can't. */
+  function fitNow(room: RoomSetup, depth: DepthMap): { mask: MaskImage; sig: string } {
+    const solved = solveProjectRoom(room);
+    if (!solved.ok) throw new Error(solved.reason);
+    const fit = fitForeground(depth, solved.camera, room, room.photo);
+    if (!fit.ok) throw new Error(fit.reason);
+    return { mask: fit.mask, sig: cameraSig(room) };
+  }
+
+  /**
+   * Stores a mask and attaches it to `p` if it still shows `photoKey`; false when dropped (the orphan
+   * blob is pruned later). `autoSig` is the camera an auto-fitted mask was made with; pass null for a
+   * mask the user made (Task 7's Save), which is then never refitted automatically.
+   */
+  async function attach(p: Project, photoKey: string, mask: MaskImage, autoSig: string | null): Promise<boolean> {
+    const key = await deps.photos.put(await toPng(mask));
+    if (!current(p, photoKey) || !p.room) return false;
+    p.room.mask = key;
+    loaded = asLoaded(key, mask);
+    auto = autoSig === null ? null : { key, sig: autoSig };
+    deps.changed();
+    sync();
+    prunePhotosFor(deps.store, deps.photos, key);
+    return true;
+  }
+
   async function detect(p: Project, room: RoomSetup): Promise<void> {
     const photoKey = room.photo.key;
-    const current = () => deps.project() === p && p.room?.photo.key === photoKey;
     tried.add(photoKey);
     setRun(photoKey, { state: 'detecting' });
     try {
-      const blob = await deps.photos.get(photoKey);
-      if (!blob) throw new Error(MISSING);
-      const depth = await estimate(blob, (pr) => {
-        if (runs.get(photoKey)?.state === 'detecting') setRun(photoKey, { state: 'detecting', fraction: pr.phase === 'download' ? pr.fraction : undefined });
-      });
-      if (!current() || !p.room) { tried.delete(photoKey); setRun(photoKey, null); return; }
-      const solved = solveProjectRoom(p.room);
-      if (!solved.ok) throw new Error(solved.reason);
-      const fit = fitForeground(depth, solved.camera, p.room, p.room.photo);
-      if (!fit.ok) throw new Error(fit.reason);
-      const key = await deps.photos.put(await toPng(fit.mask));
-      // Dropped if the project or its photo changed meanwhile; the orphan blob is pruned later.
-      if (!current() || !p.room) { tried.delete(photoKey); setRun(photoKey, null); return; }
-      p.room.mask = key;
-      loaded = asLoaded(key, fit.mask);
+      const depth = await depthFor(photoKey);
+      if (current(p, photoKey) && p.room) {
+        const r = fitNow(p.room, depth);
+        if (await attach(p, photoKey, r.mask, r.sig)) { setRun(photoKey, null); return; }
+      }
+      // Dropped: the project or its photo changed meanwhile. Start again for whatever is open now.
+      tried.delete(photoKey);
       setRun(photoKey, null);
-      deps.changed();
       sync();
-      prunePhotosFor(deps.store, deps.photos, key);
     } catch (e) {
       setRun(photoKey, { state: 'failed', message: e instanceof Error && e.message ? e.message : FAILED });
+    }
+  }
+
+  function cancelRefit(): void {
+    if (refit) clearTimeout(refit.timer);
+    refit = null;
+  }
+
+  /** True when the open room's mask is this session's auto fit, its depth is cached, and the camera moved. */
+  function needsRefit(room: RoomSetup | null): room is RoomSetup {
+    return !!room && !!auto && room.mask === auto.key && depthCache?.photoKey === room.photo.key
+      && cameraSig(room) !== auto.sig && isRoomSolved(room);
+  }
+
+  /** Debounced: dragging calibration lines refits once they settle. */
+  function scheduleRefit(room: RoomSetup | null): void {
+    if (!needsRefit(room)) { cancelRefit(); return; }
+    const sig = cameraSig(room);
+    if (refitting || refit?.sig === sig) return;
+    cancelRefit();
+    refit = { sig, timer: setTimeout(() => { refit = null; void runRefit(); }, REFIT_MS) };
+  }
+
+  async function runRefit(): Promise<void> {
+    const p = deps.project();
+    const room = p.room;
+    if (!needsRefit(room) || !depthCache) return;
+    const was = auto;
+    refitting = true;
+    try {
+      const r = fitNow(room, depthCache.depth);
+      await attach(p, room.photo.key, r.mask, r.sig);
+    } catch {
+      // Keep the current mask, and don't retry this same camera.
+      if (auto === was && was) auto = { key: was.key, sig: cameraSig(room) };
+    } finally {
+      refitting = false;
+      sync();
     }
   }
 
@@ -167,6 +243,7 @@ export function createForegroundController(deps: ForegroundDeps) {
   function sync(): void {
     const p = deps.project();
     const room = p.room;
+    scheduleRefit(room);
     if (!room) { show(null); return; }
     if (room.mask) { load(room, room.mask); return; }
     show(null);
@@ -178,7 +255,7 @@ export function createForegroundController(deps: ForegroundDeps) {
     if (!room) return NONE;
     if (room.mask) {
       if (loaded?.key === room.mask) return loaded.found ? { state: 'ready' } : NONE;
-      return unreadable.has(room.mask) ? NONE : { state: 'ready' };
+      return unreadable.has(room.mask) ? NONE : { state: 'detecting' }; // still loading
     }
     return runs.get(room.photo.key) ?? NONE;
   }
