@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { FrameDims, FrameSpec, Project } from '../model/types';
 import { roomWallOf } from '../model/room';
 import { solveProjectRoom, type RoomCamera } from '../calc/calibration';
-import { wallFrame, wallSize, wallToWorld, worldToWall, type RoomDims } from '../calc/roomGeometry';
+import { pickDragWall, wallFrame, wallSize, wallToWorld, type RoomDims, type RoomWall } from '../calc/roomGeometry';
 import { buildFrameGroup, disposeFrameGroup } from './frameMesh';
 import { clampPlacement, placementToWorld } from './placement';
 import { aimRoomLight, buildRoomEnv, makeWallTextures, srgbTexture, type WallTextures } from './roomEnv';
@@ -48,7 +48,7 @@ function backdrop(): THREE.CanvasTexture {
 
 export class Viewport {
   onSelect: (frameId: string) => void = () => {};
-  onMove: (frameId: string, p: { x: number; y: number }) => void = () => {};
+  onMove: (frameId: string, p: { x: number; y: number; wall?: RoomWall }) => void = () => {};
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
@@ -65,7 +65,8 @@ export class Viewport {
   private ro: ResizeObserver;
   private raycaster = new THREE.Raycaster();
   private plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-  private drag: { id: string; offset: THREE.Vector3; plane: THREE.Plane } | null = null;
+  // Plain wall: a world-space offset on a plane. Room: a wall-space offset and the wall currently under the frame.
+  private drag: { id: string; offset: THREE.Vector3; plane: THREE.Plane } | { id: string; room: { wall: RoomWall; dx: number; dy: number } } | null = null;
   private fitKey = '';
   private dimsById = new Map<string, FrameDims>();
   private photo: { key: string; canvas: HTMLCanvasElement } | null = null;
@@ -392,12 +393,20 @@ export class Viewport {
       if (this.raycaster.intersectObject(e.group, true).length === 0) continue;
       this.onSelect(id);
       if (this.project.mode !== 'frame') {
-        // room walls: right is z = 0, left is x = 0
-        const plane = this.rs && roomWallOf(e.spec) === 'left' ? new THREE.Plane(new THREE.Vector3(1, 0, 0), 0) : this.plane;
-        const hit = this.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
-        if (hit) {
-          this.drag = { id, offset: e.group.position.clone().sub(hit), plane };
-          this.controls.enabled = false;
+        if (this.rs) {
+          const wall = roomWallOf(e.spec), { origin, direction } = this.raycaster.ray;
+          const hit = pickDragWall([origin.x, origin.y, origin.z], [direction.x, direction.y, direction.z], this.rs.room, [wall]);
+          if (hit) {
+            const pl = e.spec.placement;
+            this.drag = { id, room: { wall, dx: pl.x - hit.x, dy: pl.y - hit.y } };
+            this.controls.enabled = false;
+          }
+        } else {
+          const hit = this.raycaster.ray.intersectPlane(this.plane, new THREE.Vector3());
+          if (hit) {
+            this.drag = { id, offset: e.group.position.clone().sub(hit), plane: this.plane };
+            this.controls.enabled = false;
+          }
         }
       }
       return;
@@ -409,15 +418,21 @@ export class Viewport {
     const e = this.entries.get(this.drag.id);
     if (!e) return;
     this.pointerRay(ev);
-    const hit = this.raycaster.ray.intersectPlane(this.drag.plane, new THREE.Vector3());
-    if (!hit) return;
-    const w = hit.add(this.drag.offset);
-    if (this.rs) {
-      const { room } = this.rs, rw = roomWallOf(e.spec);
-      this.onMove(this.drag.id, clampPlacement(worldToWall(rw, [w.x, w.y, w.z], room), e.dims.outer, wallSize(rw, room)));
+    if ('room' in this.drag) {
+      if (!this.rs) return;
+      const { room } = this.rs, d = this.drag.room, { origin, direction } = this.raycaster.ray;
+      // photo, corner and orbit views let a frame cross the corner; a straight-on wall view stays on its wall
+      const allowed: RoomWall[] = this.view === 'left' || this.view === 'right' ? [this.view] : ['left', 'right'];
+      const hit = pickDragWall([origin.x, origin.y, origin.z], [direction.x, direction.y, direction.z], room, allowed);
+      if (!hit) return;
+      if (hit.wall !== d.wall) { d.wall = hit.wall; d.dx = 0; }
+      const c = clampPlacement({ x: hit.x + d.dx, y: hit.y + d.dy }, e.dims.outer, wallSize(d.wall, room));
+      this.onMove(this.drag.id, { ...c, wall: d.wall });
       return;
     }
-    const wall = this.project.wall;
+    const hit = this.raycaster.ray.intersectPlane(this.drag.plane, new THREE.Vector3());
+    if (!hit) return;
+    const w = hit.add(this.drag.offset), wall = this.project.wall;
     this.onMove(this.drag.id, clampPlacement({ x: w.x + wall.width / 2, y: w.y }, e.dims.outer, wall));
   };
 
