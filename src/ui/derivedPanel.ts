@@ -26,6 +26,7 @@ export function renderDerived(container: HTMLElement, frame: FrameSpec | null, d
   const list = el('dl', 'dv');
   list.append(
     size('Outer size', dims.outer),
+    ...(dims.matWindow && frame.mat.enabled ? [size('Mat window', dims.matWindow, 'art shows through')] : []),
     size('Sight opening', dims.sight),
     size('Rabbet opening', dims.rabbetOpening),
     size('Package', dims.package, 'glass · mat · backing'),
