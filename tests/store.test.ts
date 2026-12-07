@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { createStore, exportProject, importProject } from '../src/model/store';
-import { defaultProject } from '../src/model/defaults';
+import { defaultAllowances, defaultProject } from '../src/model/defaults';
+import { computeFrame } from '../src/calc/frameGeometry';
+import { computeCutList } from '../src/calc/cutList';
+import { planLumber } from '../src/calc/lumber';
+import { renderShopSheet } from '../src/ui/shopSheet';
 
 function memStorage(): Storage {
   const m = new Map<string, string>();
@@ -85,6 +89,34 @@ describe('store', () => {
   it('rejects wrong shape', () => {
     expect(() => importProject('{"schemaVersion":99}')).toThrow(/unsupported|not a valid/i);
     expect(() => importProject('null')).toThrow(/not a valid/i);
+  });
+
+  it('fills missing shop fields with defaults and drops malformed boards', () => {
+    const p = defaultProject('wall') as unknown as Record<string, unknown>;
+    delete p.boards; delete p.allowances; delete p.sticks; delete p.orientation;
+    const q = importProject(JSON.stringify({ project: p }));
+    expect(q.boards).toEqual([]);
+    expect(q.allowances).toEqual(defaultAllowances());
+    expect(q.sticks).toBe(1);
+    expect(q.orientation).toBe('auto');
+    const frame = q.frames[0];
+    const dims = computeFrame(frame);
+    const cut = computeCutList(frame, dims, q.allowances, q.sticks);
+    const lumber = planLumber(cut, q.boards, q.allowances, q.orientation, q.sticks);
+    expect(() => renderShopSheet(q, frame, dims, cut, lumber)).not.toThrow();
+
+    const good = { id: 'b1', label: 'Oak', nominal: '4/4', roughThickness: 1, width: 6, length: 96, count: 1 };
+    const r = importProject(JSON.stringify({
+      ...p,
+      boards: [good, null, 'x', { ...good, id: 'b2', width: 'wide' }, { ...good, id: 'b3', length: undefined }],
+      allowances: { ...defaultAllowances(), sawKerf: 'thin' },
+      sticks: 3,
+      orientation: 'diagonal',
+    }));
+    expect(r.boards).toEqual([good]);
+    expect(r.allowances).toEqual(defaultAllowances());
+    expect(r.sticks).toBe(1);
+    expect(r.orientation).toBe('auto');
   });
 
   it('import round trips except id', () => {

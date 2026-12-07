@@ -1,4 +1,5 @@
-import type { Project, ProjectMode } from './types';
+import type { Board, Project, ProjectMode, ShopAllowances } from './types';
+import { defaultAllowances } from './defaults';
 import { APP_VERSION } from '../version';
 
 export type SaveResult = { ok: true } | { ok: false; reason: 'quota' | 'unknown' };
@@ -26,7 +27,8 @@ export function createStore(storage: Storage) {
     const raw = storage.getItem(projectKey(id));
     if (raw === null) return null;
     try {
-      return JSON.parse(raw) as Project;
+      const p: unknown = JSON.parse(raw);
+      return typeof p === 'object' && p !== null ? withShopDefaults(p as Project) : null;
     } catch {
       return null;
     }
@@ -71,6 +73,37 @@ export function createStore(storage: Storage) {
   return { list: readIndex, load, save, remove, duplicate };
 }
 
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const BOARD_NUMBERS = ['roughThickness', 'width', 'length', 'count'] as const;
+
+/**
+ * Fills shop fields an older or hand-edited project may lack: missing or invalid allowances,
+ * sticks and orientation get their defaults, and board entries without numeric sizes are dropped.
+ */
+export function withShopDefaults(p: Project): Project {
+  const raw = p as unknown as Record<string, unknown>;
+  const boards: Board[] = (Array.isArray(raw.boards) ? raw.boards : []).filter(
+    (b): b is Board => typeof b === 'object' && b !== null && BOARD_NUMBERS.every((k) => num((b as Record<string, unknown>)[k])),
+  ).map((b) => ({
+    ...b,
+    id: typeof b.id === 'string' ? b.id : crypto.randomUUID(),
+    label: typeof b.label === 'string' ? b.label : 'Board',
+    nominal: typeof b.nominal === 'string' ? b.nominal : 'custom',
+  }));
+  const def = defaultAllowances();
+  const given = typeof raw.allowances === 'object' && raw.allowances !== null ? raw.allowances as Record<string, unknown> : {};
+  const allowances = Object.fromEntries(
+    (Object.keys(def) as (keyof ShopAllowances)[]).map((k) => [k, num(given[k]) ? given[k] : def[k]]),
+  ) as unknown as ShopAllowances;
+  return {
+    ...p,
+    boards,
+    allowances,
+    sticks: raw.sticks === 2 ? 2 : 1,
+    orientation: raw.orientation === 'face' || raw.orientation === 'edge' ? raw.orientation : 'auto',
+  };
+}
+
 export function exportProject(p: Project): string {
   return JSON.stringify({ app: 'frame-designer', appVersion: APP_VERSION, project: p }, null, 2);
 }
@@ -96,5 +129,5 @@ export function importProject(json: string): Project {
   ) {
     throw new Error('This is not a valid project file (missing frames, wall, or mode).');
   }
-  return { ...(candidate as unknown as Project), id: crypto.randomUUID() };
+  return withShopDefaults({ ...(candidate as unknown as Project), id: crypto.randomUUID() });
 }
