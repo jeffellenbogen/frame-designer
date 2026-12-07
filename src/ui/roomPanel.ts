@@ -15,6 +15,8 @@ export interface RoomPanelDeps {
   calibrate: () => void;          // opens the calibrator
   /** The decoded room photo for the thumbnail, once loaded. */
   photo?: HTMLCanvasElement | null;
+  /** The foreground status line, shown once the room is calibrated. */
+  foreground?: HTMLElement | null;
 }
 
 const HINT = 'A photo of the corner where the art will hang. Measure the wall height and both wall widths first.';
@@ -89,6 +91,7 @@ export function renderRoomPanel(deps: RoomPanelDeps): HTMLElement {
     thumbnail(deps.photo),
     el('p', 'room-walls', `Walls: ${formatInches(room.wallHeight)} tall · left ${formatInches(room.leftWidth)} · right ${formatInches(room.rightWidth)}`),
     el('p', `room-status${ok ? ' ok' : ''}`, ok ? `Calibrated · scale from ${formatInches(room.wallHeight)} wall height` : 'Not calibrated yet'),
+    ...(ok && deps.foreground ? [deps.foreground] : []),
     actions,
   );
 }
@@ -101,6 +104,8 @@ export interface RoomControllerDeps {
   /** The room changed: recompute, refresh and save now. */
   changed: () => void;
   error: (message: string) => void;
+  /** Renders the live foreground status line (see ./foreground). */
+  foreground?: { line(): HTMLElement };
 }
 
 /** Owns the room photo: picking, loading into the viewport, calibrating, and the left-panel section. */
@@ -120,6 +125,7 @@ export function createRoomController(deps: RoomControllerDeps) {
     if (picked) void usePhoto(picked);
   });
 
+  /** The decoded stored photo for a key, cached (also the foreground editor's photo). */
   function canvasFor(key: string): Promise<HTMLCanvasElement> {
     if (cache?.key === key) return Promise.resolve(cache.canvas);
     if (pending?.key === key) return pending.promise;
@@ -143,6 +149,7 @@ export function createRoomController(deps: RoomControllerDeps) {
     panelEl = renderRoomPanel({
       project: p, choosePhoto: () => file.click(), calibrate: () => void calibrate(),
       photo: cache && cache.key === p.room?.photo.key ? cache.canvas : null,
+      foreground: p.room && isRoomSolved(p.room) ? deps.foreground?.line() : null,
     });
     return panelEl;
   }
@@ -167,10 +174,10 @@ export function createRoomController(deps: RoomControllerDeps) {
       const loaded = await loadRoomPhoto(picked);
       const key = await deps.photos.put(loaded.blob);
       const canvas = await photoToCanvas(loaded.blob);
-      if (deps.project() !== p) return; // switched projects meanwhile; the orphan is pruned later
+      if (deps.project() !== p) return; // switched projects meanwhile; the orphan is pruned in a later session
       const photo = { key, width: loaded.width, height: loaded.height };
       const replaced = !!p.room;
-      if (p.room) Object.assign(p.room, { photo, focal35: loaded.focal35, lines: {} });
+      if (p.room) Object.assign(p.room, { photo, focal35: loaded.focal35, lines: {}, mask: null });
       else p.room = defaultRoom(photo, loaded.focal35, p.wall);
       cache = { key, canvas };
       requested = key;
@@ -195,5 +202,5 @@ export function createRoomController(deps: RoomControllerDeps) {
     }, (e) => { if (requested === key) fail(e, "Couldn't load the room photo."); });
   }
 
-  return { panel, sync };
+  return { panel, sync, photo: canvasFor };
 }

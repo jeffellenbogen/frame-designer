@@ -25,3 +25,23 @@ export function wallFrame(wall: RoomWall, room: RoomDims): { origin: Vec3; rotat
 export function worldToWall(wall: RoomWall, p: Vec3, room: RoomDims): { x: number; y: number } {
   return wall === 'right' ? { x: p[0], y: p[1] } : { x: room.leftWidth - p[2], y: p[1] };
 }
+
+/** Nearest ray hit (smallest positive t) on an allowed wall plane within that wall's width; y is not limited. */
+export function pickDragWall(
+  origin: Vec3, dir: Vec3, room: RoomDims, allowed: RoomWall[],
+): { wall: RoomWall; x: number; y: number } | null {
+  const EPS = 1e-6;
+  let best: { wall: RoomWall; x: number; y: number; t: number } | null = null;
+  for (const wall of allowed) {
+    // right wall is the plane z = 0, left wall is the plane x = 0
+    const axis = wall === 'right' ? 2 : 0;
+    if (Math.abs(dir[axis]) < 1e-12) continue;
+    const t = -origin[axis] / dir[axis];
+    if (t <= 0 || (best && t >= best.t)) continue;
+    const p: Vec3 = [origin[0] + dir[0] * t, origin[1] + dir[1] * t, origin[2] + dir[2] * t];
+    const w = worldToWall(wall, p, room);
+    if (w.x < -EPS || w.x > wallSize(wall, room).width + EPS) continue;
+    best = { wall, x: w.x, y: w.y, t };
+  }
+  return best && { wall: best.wall, x: best.x, y: best.y };
+}

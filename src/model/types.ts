@@ -38,4 +38,5 @@ export interface RoomSetup {
   wallHeight: number; leftWidth: number; rightWidth: number; // inches
   focal35: number | null;                                     // 35 mm-equivalent mm
   lines: Partial<Record<RoomLineId, Segment>>;
+  mask: string | null;                                        // photo-store key of the occlusion mask PNG
 }

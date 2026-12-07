@@ -5,6 +5,18 @@ export interface PhotoStore {
   keys(): Promise<string[]>;
 }
 
+/**
+ * Keys put this session that no saved project has used yet (a photo or mask on its way into a
+ * project). Prunes leave them alone; a save that references one claims it. Unclaimed orphans
+ * survive until the next session.
+ */
+const unclaimed = new Set<string>();
+
+/** The keys are now used by a saved project: prunes may judge them by references again. */
+export function claimPhotos(...keys: (string | null | undefined)[]): void {
+  for (const k of keys) if (k) unclaimed.delete(k);
+}
+
 const DB_NAME = 'frame-designer-photos';
 const STORE = 'photos';
 
@@ -43,6 +55,7 @@ export function createPhotoStore(factory: IDBFactory = indexedDB): PhotoStore {
   return {
     async put(blob) {
       const key = crypto.randomUUID();
+      unclaimed.add(key); // before the write, so no prune can list it unprotected
       const value: Stored = { bytes: await readBytes(blob), type: blob.type };
       await done((await objects('readwrite')).put(value, key));
       return key;
@@ -60,14 +73,20 @@ export function createPhotoStore(factory: IDBFactory = indexedDB): PhotoStore {
   };
 }
 
-/** Removes every stored photo whose key is not in `referenced`; returns how many were removed. */
-export async function prunePhotos(photos: PhotoStore, referenced: Set<string>): Promise<number> {
+/**
+ * Removes every stored photo no project references and that isn't still unclaimed from this
+ * session; returns how many were removed. Keys are listed before `referenced` is read, and each key
+ * is checked again just before it goes, so a photo saved into a project meanwhile is kept.
+ */
+export async function prunePhotos(photos: PhotoStore, referenced: () => Set<string>): Promise<number> {
+  const stored = await photos.keys();
+  const used = referenced();
+  claimPhotos(...used);
   let n = 0;
-  for (const k of await photos.keys()) {
-    if (!referenced.has(k)) {
-      await photos.remove(k);
-      n++;
-    }
+  for (const k of stored) {
+    if (used.has(k) || unclaimed.has(k) || referenced().has(k)) continue;
+    await photos.remove(k);
+    n++;
   }
   return n;
 }

@@ -59,6 +59,7 @@ describe('calibration overlay', () => {
     photo: { key: 'p1', width: W, height: H },
     wallHeight: 92.5, leftWidth: 144, rightWidth: 94, focal35: 14,
     lines: {},
+    mask: null,
   });
   const open = (room = makeRoom(), onChange = vi.fn()) => {
     const close = openCalibrator({ room, photo: photo(), onChange });
@@ -190,7 +191,7 @@ describe('calibration overlay interaction', () => {
   const makeRoom = (): RoomSetup => ({
     photo: { key: 'p1', width: W, height: H },
     wallHeight: 92.5, leftWidth: 144, rightWidth: 94, focal35: 14,
-    lines: {},
+    lines: {}, mask: null,
   });
   const open = (room: RoomSetup) => {
     const onChange = vi.fn();

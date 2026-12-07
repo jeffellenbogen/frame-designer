@@ -3,10 +3,11 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { FrameDims, FrameSpec, Project } from '../model/types';
 import { roomWallOf } from '../model/room';
 import { solveProjectRoom, type RoomCamera } from '../calc/calibration';
-import { wallFrame, wallSize, wallToWorld, worldToWall, type RoomDims } from '../calc/roomGeometry';
+import { pickDragWall, wallFrame, wallSize, wallToWorld, type RoomDims, type RoomWall, type Vec3 } from '../calc/roomGeometry';
 import { buildFrameGroup, disposeFrameGroup } from './frameMesh';
 import { clampPlacement, placementToWorld } from './placement';
 import { aimRoomLight, buildRoomEnv, makeWallTextures, srgbTexture, type WallTextures } from './roomEnv';
+import { ForegroundOverlay, foregroundPassNeeded } from './foregroundOverlay';
 import { fitDistance, roomViewPose, threeCameraFrom, type RoomView } from './roomViews';
 
 export type ViewName = 'front' | 'angle' | 'orbit' | RoomView;
@@ -48,7 +49,7 @@ function backdrop(): THREE.CanvasTexture {
 
 export class Viewport {
   onSelect: (frameId: string) => void = () => {};
-  onMove: (frameId: string, p: { x: number; y: number }) => void = () => {};
+  onMove: (frameId: string, p: { x: number; y: number; wall?: RoomWall }) => void = () => {};
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
@@ -65,10 +66,12 @@ export class Viewport {
   private ro: ResizeObserver;
   private raycaster = new THREE.Raycaster();
   private plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-  private drag: { id: string; offset: THREE.Vector3; plane: THREE.Plane } | null = null;
+  // Plain wall: a world-space offset on a plane. Room: a wall-space offset and the wall currently under the frame.
+  private drag: { id: string; offset: THREE.Vector3; plane: THREE.Plane } | { id: string; room: { wall: RoomWall; dx: number; dy: number } } | null = null;
   private fitKey = '';
   private dimsById = new Map<string, FrameDims>();
   private photo: { key: string; canvas: HTMLCanvasElement } | null = null;
+  private foreground = new ForegroundOverlay();
   private rs: RoomScene | null = null;
   private tex: { sig: string; t: WallTextures } | null = null;
 
@@ -147,6 +150,11 @@ export class Viewport {
     if (this.project) this.update(this.project, this.dimsById);
   }
 
+  /** The occlusion mask (white = foreground), drawn over the frames in the photo view; null removes it. */
+  setForeground(mask: { key: string; canvas: HTMLCanvasElement } | null): void {
+    this.foreground.setMask(mask);
+  }
+
   setView(v: ViewName, instant = false): void {
     const wasPhoto = this.photoView();
     this.view = v;
@@ -201,10 +209,12 @@ export class Viewport {
     this.outline.visible = false;
     try {
       this.renderer.render(this.scene, this.camera);
+      this.renderForeground();
       return this.renderer.domElement.toDataURL('image/png');
     } finally {
       this.outline.visible = shown;
       this.renderer.render(this.scene, this.camera);
+      this.renderForeground();
     }
   }
 
@@ -220,6 +230,7 @@ export class Viewport {
     this.entries.clear();
     this.clearEnv();
     this.disposeTextures();
+    this.foreground.dispose();
     this.outline.geometry.dispose();
     (this.outline.material as THREE.Material).dispose();
     this.renderer.dispose();
@@ -377,12 +388,28 @@ export class Viewport {
     }
     if (this.controls.enabled) this.controls.update();
     this.renderer.render(this.scene, this.camera);
+    this.renderForeground();
   };
+
+  /** Photo again, through the mask, over the frames. The canvas is the photo rectangle, so NDC -1..1 lines up. */
+  private renderForeground(): void {
+    const bg = this.scene.background;
+    if (!foregroundPassNeeded(this.view, this.rs !== null, this.foreground.hasMask) || !(bg instanceof THREE.Texture)) return;
+    this.foreground.setPhoto(bg);
+    const auto = this.renderer.autoClear;
+    this.renderer.autoClear = false;
+    try { this.renderer.render(this.foreground.scene, this.foreground.camera); } finally { this.renderer.autoClear = auto; }
+  }
 
   private pointerRay(ev: PointerEvent): void {
     const r = this.renderer.domElement.getBoundingClientRect();
     const ndc = new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
     this.raycaster.setFromCamera(ndc, this.camera);
+  }
+
+  private rayArgs(): [Vec3, Vec3] {
+    const { origin: o, direction: d } = this.raycaster.ray;
+    return [[o.x, o.y, o.z], [d.x, d.y, d.z]];
   }
 
   private onDown = (ev: PointerEvent): void => {
@@ -392,12 +419,23 @@ export class Viewport {
       if (this.raycaster.intersectObject(e.group, true).length === 0) continue;
       this.onSelect(id);
       if (this.project.mode !== 'frame') {
-        // room walls: right is z = 0, left is x = 0
-        const plane = this.rs && roomWallOf(e.spec) === 'left' ? new THREE.Plane(new THREE.Vector3(1, 0, 0), 0) : this.plane;
-        const hit = this.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
-        if (hit) {
-          this.drag = { id, offset: e.group.position.clone().sub(hit), plane };
-          this.controls.enabled = false;
+        if (this.rs) {
+          const wall = roomWallOf(e.spec), { room } = this.rs;
+          // a straight-on wall view only drags frames on its own wall (selecting still works)
+          if ((this.view === 'left' || this.view === 'right') && this.view !== wall) return;
+          const hit = pickDragWall(...this.rayArgs(), room, [wall]);
+          if (hit) {
+            // offset from the rendered (clamped) position, not the raw stored one
+            const pl = clampPlacement(e.spec.placement, e.dims.outer, wallSize(wall, room));
+            this.drag = { id, room: { wall, dx: pl.x - hit.x, dy: pl.y - hit.y } };
+            this.controls.enabled = false;
+          }
+        } else {
+          const hit = this.raycaster.ray.intersectPlane(this.plane, new THREE.Vector3());
+          if (hit) {
+            this.drag = { id, offset: e.group.position.clone().sub(hit), plane: this.plane };
+            this.controls.enabled = false;
+          }
         }
       }
       return;
@@ -409,15 +447,21 @@ export class Viewport {
     const e = this.entries.get(this.drag.id);
     if (!e) return;
     this.pointerRay(ev);
-    const hit = this.raycaster.ray.intersectPlane(this.drag.plane, new THREE.Vector3());
-    if (!hit) return;
-    const w = hit.add(this.drag.offset);
-    if (this.rs) {
-      const { room } = this.rs, rw = roomWallOf(e.spec);
-      this.onMove(this.drag.id, clampPlacement(worldToWall(rw, [w.x, w.y, w.z], room), e.dims.outer, wallSize(rw, room)));
+    if ('room' in this.drag) {
+      if (!this.rs) return;
+      const { room } = this.rs, d = this.drag.room;
+      // photo, corner and orbit views let a frame cross the corner; a straight-on wall view stays on its wall
+      const allowed: RoomWall[] = this.view === 'left' || this.view === 'right' ? [this.view] : ['left', 'right'];
+      const hit = pickDragWall(...this.rayArgs(), room, allowed);
+      if (!hit) return;
+      if (hit.wall !== d.wall) { d.wall = hit.wall; d.dx = 0; }
+      const c = clampPlacement({ x: hit.x + d.dx, y: hit.y + d.dy }, e.dims.outer, wallSize(d.wall, room));
+      this.onMove(this.drag.id, { ...c, wall: d.wall });
       return;
     }
-    const wall = this.project.wall;
+    const hit = this.raycaster.ray.intersectPlane(this.drag.plane, new THREE.Vector3());
+    if (!hit) return;
+    const w = hit.add(this.drag.offset), wall = this.project.wall;
     this.onMove(this.drag.id, clampPlacement({ x: w.x + wall.width / 2, y: w.y }, e.dims.outer, wall));
   };
 

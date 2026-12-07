@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { embeddedPhotos, importProjectWithPhotos, isUsableProject } from '../src/ui/projectList';
+import { embeddedPhotos, importProjectWithPhotos, isUsableProject, referencedPhotoKeys } from '../src/ui/projectList';
 import { defaultProject } from '../src/model/defaults';
 import { exportProject, importProject } from '../src/model/store';
 import type { PhotoStore } from '../src/model/photoStore';
@@ -35,7 +35,7 @@ describe('importProjectWithPhotos', () => {
   }
   function roomProject(): Project {
     const p = defaultProject('room');
-    p.room = { photo: { key: 'old-key', width: 4, height: 3 }, wallHeight: 92.5, leftWidth: 144, rightWidth: 94, focal35: 26, lines: {} };
+    p.room = { photo: { key: 'old-key', width: 4, height: 3 }, wallHeight: 92.5, leftWidth: 144, rightWidth: 94, focal35: 26, lines: {}, mask: null };
     return p;
   }
   const bytesOf = (b: Blob) => new Promise<number[]>((res, rej) => {
@@ -74,5 +74,52 @@ describe('importProjectWithPhotos', () => {
     expect(notice).toBeNull();
     expect(project.room!.photo.key).not.toBe(key);
     expect(await bytesOf((await photos.get(project.room!.photo.key))!)).toEqual([9, 8, 7]);
+  });
+
+  it('stores the embedded mask and remaps the room to its new key', async () => {
+    const photos = memoryPhotos();
+    const p = roomProject();
+    p.room!.mask = 'm1';
+    const json = exportProject(p, { 'old-key': 'data:image/jpeg;base64,AQID', m1: 'data:image/png;base64,BAUG' });
+    const { project, notice } = await importProjectWithPhotos(json, photos);
+    expect(notice).toBeNull();
+    const key = project.room!.mask!;
+    expect(key).not.toBe(project.room!.photo.key);
+    expect(await bytesOf(photos.blobs.get(key)!)).toEqual([4, 5, 6]);
+  });
+
+  it('loads with mask null when the file lacks the mask image', async () => {
+    const photos = memoryPhotos();
+    const p = roomProject();
+    p.room!.mask = 'm1';
+    const { project, notice } = await importProjectWithPhotos(exportProject(p, { 'old-key': 'data:image/jpeg;base64,AQID' }), photos);
+    expect(notice).toBeNull();
+    expect(project.room!.mask).toBeNull();
+    expect(project.room!.photo.key).toBe('new-1');
+    expect(photos.blobs.size).toBe(1);
+  });
+});
+
+describe('embeddedPhotos with a mask', () => {
+  const blobStore = (keys: string[]) => ({ async get(k: string) { return keys.includes(k) ? new Blob([new Uint8Array([1])], { type: 'image/png' }) : null; } }) as unknown as PhotoStore;
+  const maskedProject = () => {
+    const p = defaultProject('room');
+    p.room = { photo: { key: 'ph', width: 4, height: 3 }, wallHeight: 92.5, leftWidth: 144, rightWidth: 94, focal35: 26, lines: {}, mask: 'mk' };
+    return p;
+  };
+  it('returns both data URLs when both blobs exist', async () => {
+    expect(Object.keys(await embeddedPhotos(maskedProject(), blobStore(['ph', 'mk']))).sort()).toEqual(['mk', 'ph']);
+  });
+  it('returns only the photo when the mask blob is missing', async () => {
+    expect(Object.keys(await embeddedPhotos(maskedProject(), blobStore(['ph'])))).toEqual(['ph']);
+  });
+});
+
+describe('referencedPhotoKeys', () => {
+  it('includes the photo key and the mask key', () => {
+    const p = defaultProject('room');
+    p.room = { photo: { key: 'ph', width: 4, height: 3 }, wallHeight: 92.5, leftWidth: 144, rightWidth: 94, focal35: 26, lines: {}, mask: 'mk' };
+    const store = { list: () => [{ id: p.id }], load: () => p } as unknown as Parameters<typeof referencedPhotoKeys>[0];
+    expect([...referencedPhotoKeys(store)].sort()).toEqual(['mk', 'ph']);
   });
 });

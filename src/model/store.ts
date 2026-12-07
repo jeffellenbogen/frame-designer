@@ -2,6 +2,7 @@ import type { Board, Project, ProjectMode, ShopAllowances } from './types';
 import { defaultAllowances } from './defaults';
 import { APP_VERSION } from '../version';
 import { sanitizeRoom } from './room';
+import { claimPhotos } from './photoStore';
 
 export type SaveResult = { ok: true } | { ok: false; reason: 'quota' | 'unknown' };
 export interface ProjectSummary { id: string; name: string; mode: ProjectMode; updatedAt: string }
@@ -43,6 +44,7 @@ export function createStore(storage: Storage) {
       const summary: ProjectSummary = { id: p.id, name: p.name, mode: p.mode, updatedAt: p.updatedAt };
       const index = [summary, ...readIndex().filter((s) => s.id !== p.id)];
       storage.setItem(INDEX_KEY, JSON.stringify(index));
+      claimPhotos(p.room?.photo.key, p.room?.mask);
       return { ok: true };
     } catch (e) {
       return { ok: false, reason: isQuota(e) ? 'quota' : 'unknown' };

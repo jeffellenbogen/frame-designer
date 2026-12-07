@@ -289,6 +289,8 @@ body {
 .room-walls { margin: 0; font: 12.5px var(--mono); color: var(--muted); }
 .room-status { margin: 0; font-size: 13px; font-weight: 500; color: var(--warn); }
 .room-status.ok { color: var(--ok); }
+.room-foreground { margin: 0; font-size: 12.5px; color: var(--muted); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.room-foreground.failed { color: var(--warn); }
 .room-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
 /* ---------- right panel ---------- */
@@ -409,6 +411,22 @@ body {
 .cal-stage { position: relative; min-width: 0; overflow: hidden; }
 .cal-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
 .cal-canvas.over-handle { cursor: move; }
+
+/* ---------- foreground brush editor ---------- */
+.mask-editor-overlay { position: fixed; inset: 0; z-index: 50; display: grid; grid-template-columns: 280px 1fr; background: #1d1b19; }
+.mask-side { overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.mask-title { margin: 0; font-size: 17px; font-weight: 650; }
+.mask-instruction { margin: 0; font-size: 13px; color: var(--muted); }
+.mask-tools { align-self: flex-start; }
+.mask-size input { width: 100%; }
+.mask-edits { display: flex; flex-wrap: wrap; gap: 6px; }
+.mask-status { margin: 0; font-size: 13px; color: var(--warn); min-height: 1em; }
+.mask-actions { margin-top: auto; display: flex; gap: 8px; justify-content: flex-end; }
+.mask-stage { position: relative; min-width: 0; overflow: hidden; }
+.mask-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: none; touch-action: none; }
+.mask-tint { position: absolute; opacity: .45; pointer-events: none; }
+.mask-brush { position: absolute; left: 0; top: 0; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgba(0, 0, 0, .6); pointer-events: none; display: none; }
+.mask-brush.shown { display: block; }
 
 /* ---------- shop sheet ---------- */
 .shop-sheet-overlay { position: fixed; inset: 0; z-index: 50; background: var(--bg); overflow-y: auto; }

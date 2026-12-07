@@ -1,7 +1,7 @@
 import type { Project, ProjectMode } from '../model/types';
 import { defaultProject } from '../model/defaults';
 import { createStore, exportProject, readProjectFile } from '../model/store';
-import { prunePhotos, type PhotoStore } from '../model/photoStore';
+import { claimPhotos, prunePhotos, type PhotoStore } from '../model/photoStore';
 import { computeFrame } from '../calc/frameGeometry';
 import { button, el } from './fields';
 
@@ -104,28 +104,32 @@ function dataUrlToBlob(url: string): Blob {
 
 /** The project's room photo as data URLs keyed by its photo key; empty when there is none to embed. */
 export async function embeddedPhotos(p: Project, photos: PhotoStore): Promise<Record<string, string>> {
-  const key = p.room?.photo.key;
-  const blob = key ? await photos.get(key) : null;
-  return key && blob ? { [key]: await blobToDataUrl(blob) } : {};
+  const out: Record<string, string> = {};
+  for (const key of [p.room?.photo.key, p.room?.mask]) {
+    const blob = key ? await photos.get(key) : null;
+    if (key && blob) out[key] = await blobToDataUrl(blob);
+  }
+  return out;
 }
 
 /** Photo keys used by the saved projects. */
 export function referencedPhotoKeys(store: Store): Set<string> {
   const keys = new Set<string>();
   for (const s of store.list()) {
-    const key = store.load(s.id)?.room?.photo.key;
-    if (key) keys.add(key);
+    const room = store.load(s.id)?.room;
+    if (room?.photo.key) keys.add(room.photo.key);
+    if (room?.mask) keys.add(room.mask);
   }
   return keys;
 }
 
 /** Drops stored photos no saved project (or `keep`) uses. Best-effort: errors are ignored. */
 export function prunePhotosFor(store: Store, photos: PhotoStore, keep?: string): void {
-  void (async () => {
+  prunePhotos(photos, () => {
     const used = referencedPhotoKeys(store);
     if (keep) used.add(keep);
-    await prunePhotos(photos, used);
-  })().catch(() => { /* ignore */ });
+    return used;
+  }).catch(() => { /* ignore */ });
 }
 
 export async function exportProjectFile(p: Project, photos: PhotoStore): Promise<void> {
@@ -145,6 +149,14 @@ export async function importProjectWithPhotos(json: string, photos: PhotoStore):
   } catch { /* unreadable data: treated as missing */ }
   if (!blob) return { project: { ...project, room: null }, notice: NO_PHOTO_NOTICE };
   project.room.photo.key = await photos.put(blob);
+  const maskKey = project.room.mask;
+  project.room.mask = null;
+  if (maskKey) {
+    try {
+      const url = files[maskKey];
+      if (url) project.room.mask = await photos.put(dataUrlToBlob(url));
+    } catch { /* unreadable mask: treated as missing */ }
+  }
   return { project, notice: null };
 }
 
@@ -229,7 +241,8 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
       const { project: p, notice } = await importProjectWithPhotos(await file.text(), deps.photos);
       const r = isUsableProject(p) ? store.save(p) : null;
       if (!r?.ok) {
-        prunePhotosFor(store, deps.photos); // the photo just stored belongs to nothing
+        claimPhotos(p.room?.photo.key, p.room?.mask); // the photo just stored belongs to nothing
+        prunePhotosFor(store, deps.photos);
         say(!r ? "That file isn't a valid frame project."
           : r.reason === 'quota' ? "Couldn't import: browser storage is full. Delete or export other projects first."
           : "Couldn't save the imported project.", true);

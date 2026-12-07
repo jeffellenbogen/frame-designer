@@ -67,15 +67,18 @@ function lerpToNear(behind: Vec3, front: Vec3, near: number): Vec3 {
   return [behind[0] + (front[0] - behind[0]) * t, behind[1] + (front[1] - behind[1]) * t, near];
 }
 
-export function pixelToWall(cam: RoomCamera, p: Pt, wall: RoomWall, room: RoomDims): { x: number; y: number } | null {
-  const dc: Vec3 = [(p.x - cam.imageWidth / 2) / cam.focalPx, (p.y - cam.imageHeight / 2) / cam.focalPx, 1];
+/** World-space direction of the ray through a pixel (R^T * (dx, dy, 1)), written into `out`. */
+export function pixelRayDirection(cam: RoomCamera, x: number, y: number, out: Vec3): void {
+  const dx = (x - cam.imageWidth / 2) / cam.focalPx, dy = (y - cam.imageHeight / 2) / cam.focalPx;
   const r = cam.rotation;
-  // world direction = R^T * dc
-  const dw: Vec3 = [
-    r[0] * dc[0] + r[3] * dc[1] + r[6] * dc[2],
-    r[1] * dc[0] + r[4] * dc[1] + r[7] * dc[2],
-    r[2] * dc[0] + r[5] * dc[1] + r[8] * dc[2],
-  ];
+  out[0] = r[0] * dx + r[3] * dy + r[6];
+  out[1] = r[1] * dx + r[4] * dy + r[7];
+  out[2] = r[2] * dx + r[5] * dy + r[8];
+}
+
+export function pixelToWall(cam: RoomCamera, p: Pt, wall: RoomWall, room: RoomDims): { x: number; y: number } | null {
+  const dw: Vec3 = [0, 0, 0];
+  pixelRayDirection(cam, p.x, p.y, dw);
   const ax = wall === 'right' ? 2 : 0; // wall plane: right z = 0, left x = 0
   if (Math.abs(dw[ax]) < 1e-12) return null;
   const t = -cam.position[ax] / dw[ax];

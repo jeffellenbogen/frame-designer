@@ -8,12 +8,13 @@ const seg = [{ x: 1, y: 2 }, { x: 3, y: 4 }];
 const valid = (): RoomSetup => ({
   photo: { ...photo }, wallHeight: 96, leftWidth: 120, rightWidth: 100, focal35: 26,
   lines: { leftCeiling: [{ x: 1, y: 2 }, { x: 3, y: 4 }], rightFloor: [{ x: 5, y: 6 }, { x: 7, y: 8 }] },
+  mask: null,
 });
 
 describe('defaultRoom', () => {
   it('uses wall size for both walls and starts with no lines', () => {
     const r = defaultRoom(photo, 28, { width: 144, height: 96 });
-    expect(r).toEqual({ photo, wallHeight: 96, leftWidth: 144, rightWidth: 144, focal35: 28, lines: {} });
+    expect(r).toEqual({ photo, wallHeight: 96, leftWidth: 144, rightWidth: 144, focal35: 28, lines: {}, mask: null });
   });
   it('lists line ids in order', () => {
     expect(ROOM_LINE_IDS).toEqual(['leftCeiling', 'leftFloor', 'rightCeiling', 'rightFloor']);
@@ -50,6 +51,14 @@ describe('sanitizeRoom', () => {
       expect(sanitizeRoom({ ...valid(), [k]: Infinity })).toBeNull();
       expect(sanitizeRoom({ ...valid(), [k]: 'x' })).toBeNull();
     }
+  });
+  it('gives a room without a mask key (v0.2.0) mask null', () => {
+    const { mask: _omit, ...old } = valid();
+    expect(sanitizeRoom(old)!.mask).toBeNull();
+  });
+  it('keeps a string mask key and nulls anything else', () => {
+    expect(sanitizeRoom({ ...valid(), mask: 'm1' })!.mask).toBe('m1');
+    expect(sanitizeRoom({ ...valid(), mask: 5 })!.mask).toBeNull();
   });
   it('nulls a bad focal35 but keeps the room', () => {
     expect(sanitizeRoom({ ...valid(), focal35: 0 })!.focal35).toBeNull();

@@ -7,7 +7,7 @@ export function defaultRoom(
   focal35: number | null,
   wall: { width: number; height: number },
 ): RoomSetup {
-  return { photo, wallHeight: wall.height, leftWidth: wall.width, rightWidth: wall.width, focal35, lines: {} };
+  return { photo, wallHeight: wall.height, leftWidth: wall.width, rightWidth: wall.width, focal35, lines: {}, mask: null };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -45,6 +45,7 @@ export function sanitizeRoom(raw: unknown): RoomSetup | null {
     rightWidth: raw.rightWidth,
     focal35: pos(raw.focal35) ? raw.focal35 : null,
     lines,
+    mask: typeof raw.mask === 'string' && raw.mask !== '' ? raw.mask : null,
   };
 }
 
