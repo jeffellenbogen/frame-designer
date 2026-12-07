@@ -83,10 +83,12 @@ function setup(project: Project, estimate?: (b: Blob, on?: (p: { phase: 'downloa
     return synthDepth(s.camera);
   }));
   const c = codec();
+  const photo = vi.fn(async () => { const cv = document.createElement('canvas'); cv.width = W; cv.height = H; return cv; });
+  const error = vi.fn();
   const fg = createForegroundController({
-    project: () => current, photos, store, viewport, changed, estimate: est, toPng: c.toPng, fromPng: c.fromPng,
+    project: () => current, photos, store, viewport, changed, estimate: est, toPng: c.toPng, fromPng: c.fromPng, photo, error,
   });
-  return { fg, photos, viewport, changed, estimate: est, codec: c, switchTo: (p: Project) => { current = p; } };
+  return { fg, photos, viewport, changed, estimate: est, codec: c, photo, error, switchTo: (p: Project) => { current = p; } };
 }
 
 describe('foreground controller', () => {
@@ -138,7 +140,7 @@ describe('foreground controller', () => {
     const s = solveProjectRoom(p.room!);
     if (s.ok) finish(synthDepth(s.camera));
     await flush();
-    expect(t.fg.line().textContent).toBe('Foreground: detected');
+    expect(t.fg.line().textContent).toBe('Foreground: detected · Edit…');
   });
 
   it('never estimates for an uncalibrated room, and clears the overlay', async () => {
@@ -226,7 +228,7 @@ describe('foreground controller', () => {
     expect(t.estimate).not.toHaveBeenCalled();
     expect(t.viewport.setForeground).toHaveBeenLastCalledWith(null);
     expect(t.fg.status()).toEqual({ state: 'none' });
-    expect(t.fg.line().textContent).toBe('Foreground: none found');
+    expect(t.fg.line().textContent).toBe('Foreground: none found · Edit…');
     expect(p.room!.mask).toBe('photo-1');
 
     const q = roomProject();
@@ -337,7 +339,7 @@ describe('foreground controller', () => {
     await flush();
     expect(first.room!.mask).toBeNull();
     expect(reopened.room!.mask).toBeTruthy();
-    expect(t.fg.line().textContent).toBe('Foreground: detected');
+    expect(t.fg.line().textContent).toBe('Foreground: detected · Edit…');
     expect(t.estimate).toHaveBeenCalledTimes(1); // reused the depth map
     expect(rejections).toEqual([]);
   });
@@ -381,7 +383,7 @@ describe('foreground controller', () => {
     expect(t.viewport.setForeground.mock.calls.at(-1)?.[0]?.key).toBe(old);
     expect(t.fg.status()).toEqual({ state: 'failed', message: "The depth model's result doesn't match the walls." });
     const line = t.fg.line();
-    expect([...line.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Try again']);
+    expect([...line.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Try again', 'Paint by hand…']);
     expect(t.codec.toPng).toHaveBeenCalledTimes(1);
 
     // the camera that failed isn't retried, but a corrected one is
@@ -443,5 +445,109 @@ describe('foreground controller', () => {
     expect(t.viewport.setForeground.mock.calls.at(-1)?.[0]?.key).toBe(key);
     await settle(t, [() => nudge(p, 1)], REFIT_MS * 2);
     expect(p.room!.mask).toBe(key);
+  });
+
+  describe('brush editor', () => {
+    const link = (line: HTMLElement, text: string) => [...line.querySelectorAll('button')].find((b) => b.textContent === text)!;
+    const editorButton = (text: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>('.mask-editor-overlay button')].find((b) => b.textContent === text)!;
+    const overlays = () => document.querySelectorAll('.mask-editor-overlay');
+    afterEach(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); // closes an editor left open
+      document.body.replaceChildren();
+    });
+
+    it('Edit… opens the editor on the detected mask, and Save stores it as a hand-made mask', async () => {
+      const p = roomProject();
+      const t = setup(p);
+      t.fg.sync();
+      await flush();
+      const old = p.room!.mask!;
+      const detectedMask: MaskImage = t.codec.toPng.mock.calls[0][0];
+      link(t.fg.line(), 'Edit…').click();
+      await flush();
+      expect(overlays()).toHaveLength(1);
+      expect(t.photo).toHaveBeenCalledWith('photo-1');
+      editorButton('Save').click();
+      await flush();
+      expect(overlays()).toHaveLength(0);
+      const saved: MaskImage = t.codec.toPng.mock.calls[1][0];
+      expect(saved.data).toEqual(detectedMask.data);
+      expect(saved.data).not.toBe(detectedMask.data);
+      expect(p.room!.mask).not.toBe(old);
+      await settle(t, [() => nudge(p, 1)], REFIT_MS * 2);
+      expect(t.codec.toPng).toHaveBeenCalledTimes(2); // never refitted
+      expect(rejections).toEqual([]);
+    });
+
+    it('Paint by hand… after a failure opens on an empty mask', async () => {
+      const p = roomProject();
+      const t = setup(p, async () => { throw new Error("Couldn't download the foreground model."); });
+      t.fg.sync();
+      await flush();
+      link(t.fg.line(), 'Paint by hand…').click();
+      await flush();
+      editorButton('Save').click();
+      await flush();
+      const saved: MaskImage = t.codec.toPng.mock.calls[0][0];
+      expect({ width: saved.width, height: saved.height }).toEqual(maskSize(p.room!.photo));
+      expect(saved.data.every((v) => v === 0)).toBe(true);
+      expect(p.room!.mask).toBeTruthy();
+      expect(t.fg.line().textContent).toBe('Foreground: none found · Edit…');
+    });
+
+    it('Detect again estimates and fits again, whatever was tried this session', async () => {
+      const p = roomProject();
+      let fail = true;
+      const t = setup(p, async () => {
+        if (fail) throw new Error('offline');
+        const s = solveProjectRoom(p.room!);
+        if (!s.ok) throw new Error('unsolved');
+        return synthDepth(s.camera);
+      });
+      t.fg.sync();
+      await flush();
+      fail = false;
+      link(t.fg.line(), 'Paint by hand…').click();
+      await flush();
+      editorButton('Detect again').click(); // no edits yet: no confirm
+      await flush();
+      expect(t.estimate).toHaveBeenCalledTimes(2);
+      editorButton('Save').click();
+      await flush();
+      const saved: MaskImage = t.codec.toPng.mock.calls[0][0];
+      expect(saved.data.some((v) => v === 255)).toBe(true);
+      expect(t.fg.status()).toEqual({ state: 'ready' });
+      expect(rejections).toEqual([]);
+    });
+
+    it('a failed save keeps the editor open and says why', async () => {
+      const p = roomProject();
+      const t = setup(p);
+      t.fg.sync();
+      await flush();
+      const old = p.room!.mask;
+      vi.spyOn(t.photos, 'put').mockRejectedValueOnce(new Error('The browser storage is full.'));
+      link(t.fg.line(), 'Edit…').click();
+      await flush();
+      editorButton('Save').click();
+      await flush();
+      expect(overlays()).toHaveLength(1);
+      expect(document.querySelector('.mask-status')!.textContent).toBe('The browser storage is full.');
+      expect(p.room!.mask).toBe(old);
+      expect(rejections).toEqual([]);
+    });
+
+    it("reports a photo that can't be loaded", async () => {
+      const p = roomProject();
+      const t = setup(p);
+      t.fg.sync();
+      await flush();
+      t.photo.mockRejectedValueOnce(new Error("The room photo isn't stored in this browser any more."));
+      link(t.fg.line(), 'Edit…').click();
+      await flush();
+      expect(overlays()).toHaveLength(0);
+      expect(t.error).toHaveBeenCalledWith("The room photo isn't stored in this browser any more.");
+    });
   });
 });

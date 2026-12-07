@@ -125,6 +125,7 @@ export function createRoomController(deps: RoomControllerDeps) {
     if (picked) void usePhoto(picked);
   });
 
+  /** The decoded stored photo for a key, cached (also the foreground editor's photo). */
   function canvasFor(key: string): Promise<HTMLCanvasElement> {
     if (cache?.key === key) return Promise.resolve(cache.canvas);
     if (pending?.key === key) return pending.promise;
@@ -201,5 +202,5 @@ export function createRoomController(deps: RoomControllerDeps) {
     }, (e) => { if (requested === key) fail(e, "Couldn't load the room photo."); });
   }
 
-  return { panel, sync };
+  return { panel, sync, photo: canvasFor };
 }

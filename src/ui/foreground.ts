@@ -2,9 +2,11 @@ import type { Project, RoomSetup } from '../model/types';
 import type { PhotoStore } from '../model/photoStore';
 import { solveProjectRoom } from '../calc/calibration';
 import { fitForeground, type DepthMap } from '../calc/foreground';
-import { maskSize, maskToRGBA, rgbaToMask, type MaskImage } from '../calc/mask';
+import { emptyMask, maskSize, maskToRGBA, rgbaToMask, type MaskImage } from '../calc/mask';
 import { estimateDepth } from '../depth/depthModel';
 import { button, el } from './fields';
+import { openMaskEditor } from './maskEditor';
+import { photoToCanvas } from './roomPhoto';
 import { isRoomSolved } from './roomPanel';
 import { prunePhotosFor, type Store } from './projectList';
 
@@ -23,10 +25,16 @@ export interface ForegroundDeps {
   estimate?: typeof estimateDepth;
   toPng?: (m: MaskImage) => Promise<Blob>;
   fromPng?: (b: Blob) => Promise<MaskImage>;
+  /** The decoded room photo for a key (the room controller's cache); decodes from `photos` if not given. */
+  photo?: (key: string) => Promise<HTMLCanvasElement>;
+  /** Shows a message the user must see (the app's banner). */
+  error?: (message: string) => void;
 }
 
 const MISSING = "The room photo isn't stored in this browser any more.";
 const FAILED = "Couldn't find the foreground.";
+const CHANGED = 'The room photo changed while the editor was open.';
+const LINK = 'btn btn-quiet btn-small';
 const NONE: ForegroundStatus = { state: 'none' };
 /** How long calibration must stay still before an auto-detected mask is refitted to it. */
 export const REFIT_MS = 400;
@@ -69,15 +77,15 @@ async function pngToMask(b: Blob): Promise<MaskImage> {
   }
 }
 
-/** The room panel's foreground line for a status. */
-export function renderForegroundLine(s: ForegroundStatus, retry: () => void): HTMLElement {
+/** The room panel's foreground line for a status. `edit(true)` paints by hand from an empty mask. */
+export function renderForegroundLine(s: ForegroundStatus, retry: () => void, edit: (blank?: boolean) => void): HTMLElement {
   const p = el('p', `room-foreground ${s.state}`);
   if (s.state === 'detecting') {
     p.textContent = `Finding the foreground…${s.fraction === undefined ? '' : ` ${Math.round(s.fraction * 100)}%`}`;
   } else if (s.state === 'failed') {
-    p.append(el('span', '', s.message), ' ', button('Try again', retry, 'btn btn-quiet btn-small'));
+    p.append(el('span', '', s.message), ' ', button('Try again', retry, LINK), ' · ', button('Paint by hand…', () => edit(true), LINK));
   } else {
-    p.textContent = s.state === 'ready' ? 'Foreground: detected' : 'Foreground: none found';
+    p.append(el('span', '', s.state === 'ready' ? 'Foreground: detected' : 'Foreground: none found'), ' · ', button('Edit…', () => edit(), LINK));
   }
   return p;
 }
@@ -92,6 +100,11 @@ export function createForegroundController(deps: ForegroundDeps) {
   const estimate = deps.estimate ?? estimateDepth;
   const toPng = deps.toPng ?? canvasToPng;
   const fromPng = deps.fromPng ?? pngToMask;
+  const photoCanvas = deps.photo ?? (async (key: string) => {
+    const blob = await deps.photos.get(key);
+    if (!blob) throw new Error(MISSING);
+    return photoToCanvas(blob);
+  });
   const tried = new Set<string>();                    // photo keys detection has started for this session
   const runs = new Map<string, ForegroundStatus>();   // photo key → detecting / failed
   const unreadable = new Set<string>();               // stored mask keys that couldn't be used
@@ -306,12 +319,33 @@ export function createForegroundController(deps: ForegroundDeps) {
 
   /** The status line, kept current in place as detection progresses. */
   function line(): HTMLElement {
-    lineEl = renderForegroundLine(status(), retry);
+    lineEl = renderForegroundLine(status(), retry, edit);
     return lineEl;
   }
 
-  /** Opens the brush editor (Task 7). */
-  function edit(): void { /* placeholder until the editor exists */ }
+  /** "Detect again" in the editor: estimates (or reuses this session's depth) and fits now, whatever was tried before. */
+  async function detectAgain(p: Project, photoKey: string): Promise<MaskImage> {
+    const depth = await depthFor(photoKey);
+    if (!current(p, photoKey) || !p.room) throw new Error(CHANGED);
+    return fitNow(p.room, depth).mask;
+  }
+
+  /** Opens the brush editor on the room's mask, or on an empty one when `blank` (or there is none). */
+  function edit(blank = false): void {
+    const p = deps.project();
+    if (!p.room) return;
+    const photoKey = p.room.photo.key;
+    photoCanvas(photoKey).then((photo) => {
+      const room = p.room;
+      if (!current(p, photoKey) || !room) return;
+      const mask = !blank && room.mask && loaded?.key === room.mask ? loaded.mask : emptyMask(maskSize(room.photo));
+      openMaskEditor({
+        photo, mask,
+        detect: () => detectAgain(p, photoKey),
+        onSave: (m) => (current(p, photoKey) ? saveEdited(m) : Promise.reject(new Error(CHANGED))),
+      });
+    }, (e: unknown) => deps.error?.(e instanceof Error && e.message ? e.message : "Couldn't load the room photo."));
+  }
 
   return { sync, status, edit, line, saveEdited };
 }

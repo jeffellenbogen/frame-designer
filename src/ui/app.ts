@@ -123,7 +123,9 @@ export function mountApp(root: HTMLElement): void {
   stage.append(viewportHost, views.el, stageHint);
   const viewport = new Viewport(viewportHost);
   const changed = () => { recompute(); refresh(); flushSave(); };
-  const foreground = createForegroundController({ project: () => project, photos, store, viewport, changed });
+  const foreground = createForegroundController({
+    project: () => project, photos, store, viewport, changed, photo: (key) => room.photo(key), error: showBanner,
+  });
   const room = createRoomController({ project: () => project, photos, store, viewport, error: showBanner, changed, foreground });
 
   // right panel
