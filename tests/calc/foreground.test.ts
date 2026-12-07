@@ -112,29 +112,44 @@ describe('fitForeground under heavy occlusion', () => {
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!Number.isNaN(trueZ(x + 0.5, y + 0.5))) wallRows.push(y);
 
   // Everything at or below the cut row sits 40" in front of the wall; plus the chandelier blob.
-  function check(share: number) {
+  function check(share: number, noiseFrac = 0, falsePos = 0.02, detect = 0.9, bTol = 0.05) {
     const cut = wallRows[Math.floor(wallRows.length * (1 - share))];
     const occ = (x: number, y: number) => y >= cut || inBlob(x, y);
     const data = new Float32Array(W * H).fill(0.2);
+    // Deterministic Gaussian-ish noise (sum of 4 uniforms from a seeded LCG), sigma = noiseFrac of the clear-wall m range.
+    let seed = 12345;
+    const uni = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    let lo = Infinity, hi = -Infinity;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       const z = trueZ(x + 0.5, y + 0.5);
-      if (!Number.isNaN(z)) data[y * W + x] = 3000 / (occ(x, y) ? z - 40 : z) + 0.2;
+      if (Number.isNaN(z) || occ(x, y)) continue;
+      lo = Math.min(lo, 3000 / z); hi = Math.max(hi, 3000 / z);
+    }
+    const sigma = noiseFrac * (hi - lo);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const z = trueZ(x + 0.5, y + 0.5);
+      const noise = sigma * (uni() + uni() + uni() + uni() - 2) * Math.sqrt(3);
+      if (!Number.isNaN(z)) data[y * W + x] = 3000 / (occ(x, y) ? z - 40 : z) + 0.2 + noise;
     }
     const r = fitForeground({ width: W, height: H, data }, cam, room, photo);
     if (!r.ok) throw new Error(r.reason);
     expect(Math.abs(r.a - 3000) / 3000).toBeLessThan(0.03);
-    expect(Math.abs(r.b - 0.2)).toBeLessThan(0.05);
-    let occN = 0, occOn = 0, clrN = 0, clrOn = 0;
+    expect(Math.abs(r.b - 0.2)).toBeLessThan(bTol);
+    let tN = 0, tOn = 0; let occN = 0, occOn = 0, clrN = 0, clrOn = 0;
     for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
       if (Number.isNaN(trueZ(x + 0.5, y + 0.5))) continue;
+      const mm = data[y * W + x], zt = trueZ(x + 0.5, y + 0.5);
+      if (!occ(x, y)) { tN++; if (3000 / (mm - 0.2) < zt - 6) tOn++; }
       const on = r.mask.data[y * W + x] === 255;
       if (occ(x, y)) { occN++; if (on) occOn++; } else { clrN++; if (on) clrOn++; }
     }
-    expect(occOn / occN).toBeGreaterThan(0.9);
-    expect(clrOn / clrN).toBeLessThan(0.02);
+        expect(occOn / occN).toBeGreaterThan(detect);
+    // The fit adds no bias: it is no worse than masking with the exact a and b (the noise alone causes those).
+    expect(clrOn / clrN).toBeLessThan(Math.max(falsePos, tOn / tN + 0.01));
   }
 
   it('holds with about 55% of the wall occluded', () => check(0.55));
+  it('holds with about 55% occluded and 3% noise on the model', () => check(0.55, 0.03, 0, 0.85, 1));
   it('holds with about 70% of the wall occluded', () => check(0.7));
 });
 

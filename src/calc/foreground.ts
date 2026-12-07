@@ -106,14 +106,19 @@ export function fitForeground(
   const mRange = Math.max(...model) - Math.min(...model);
   if (!(fit.a * span > 1e-3 * mRange) || !(mRange > 0)) return mismatch;
 
-  // Final symmetric pass: keep what lies within 3 robust sigmas of the kept set, refit once.
+  // Symmetric re-centring: keep what lies within 3 robust sigmas (1.4826 x median |res|
+  // of the current set), refit; repeat, each pass re-estimating spread from its own inliers.
   const floor = 1e-4 * mRange;
-  const keptAbs = idx.map((i) => Math.abs(signed(fit!)[i])).sort((p, q) => p - q);
-  const sigma = 1.4826 * keptAbs[Math.floor(keptAbs.length / 2)];
-  const limit = Math.max(3 * sigma, floor);
-  const all = signed(fit);
-  const kept = all.map((r, i) => (Math.abs(r) <= limit ? i : -1)).filter((i) => i >= 0);
-  if (kept.length >= 2) fit = lineFit(invZ, model, kept) ?? fit;
+  let kept = idx;
+  for (let pass = 0; pass < 3; pass++) {
+    const all = signed(fit);
+    const abs = kept.map((i) => Math.abs(all[i])).sort((p, q) => p - q);
+    const limit = Math.max(3 * 1.4826 * abs[Math.floor(abs.length / 2)], floor);
+    const next = all.map((r, i) => (Math.abs(r) <= limit ? i : -1)).filter((i) => i >= 0);
+    if (next.length < 2) break;
+    kept = next;
+    fit = lineFit(invZ, model, kept) ?? fit;
+  }
   if (!(fit.a > 0)) return mismatch;
   const { a, b } = fit;
   const res = signed(fit).map(Math.abs);
