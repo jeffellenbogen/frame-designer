@@ -143,18 +143,7 @@ function buildArt(spec: FrameSpec, pw: number, ph: number, zCenter: number): THR
   return m;
 }
 
-/**
- * Forward z offset per layer [glass, mat, art, backing]. The moulding stays at 0; the backing,
- * then each present layer in front of it, steps one more `step` forward. Absent layers get 0 and leave no gap.
- */
-export function explodeOffsets(present: boolean[], step: number): number[] {
-  const offsets: number[] = [];
-  let n = 1;
-  for (let i = present.length - 1; i >= 0; i--) { offsets[i] = present[i] ? n * step : 0; if (present[i]) n++; }
-  return offsets;
-}
-
-export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explode?: number } = {}): THREE.Group {
+export function buildFrameGroup(spec: FrameSpec, dims: FrameDims): THREE.Group {
   const group = new THREE.Group();
   const F = spec.moulding.faceWidth, D = spec.moulding.depth;
   const R = Math.min(spec.moulding.rabbetWidth, F * 0.9);
@@ -182,9 +171,7 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
   const drawnRim = F - R;
   const pw = Math.min(dims.package.width, Math.max(W - 2 * drawnRim, 0));
   const ph = Math.min(dims.package.height, Math.max(H - 2 * drawnRim, 0));
-  const e = opts.explode ?? 0;
   const present = [dims.layers.glass !== null && spec.glass.enabled, dims.matWindow !== null && dims.matWindowOffset !== null && spec.mat.enabled, true, true];
-  const offsets = explodeOffsets(present, e);
 
   let z = rd;
   if (present[0]) {
@@ -194,18 +181,15 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
     });
     const glass = box('glass', pw, ph, t, z, glassMat);
     glass.castShadow = false; // clear glass must not shade the mat and art
-    glass.position.z += offsets[0];
     group.add(glass);
     z -= t;
   }
   if (present[1]) {
     const mat = buildMat(spec, dims, z, pw, ph);
-    mat.position.z += offsets[1];
     group.add(mat);
     z -= dims.layers.mat ?? 0;
   }
   const art = buildArt(spec, pw, ph, z - dims.layers.art / 2);
-  art.position.z += offsets[2];
   if (present[1]) {
     // Center the art on the mat window, which sits off-center when the reveals differ
     // (a weighted bottom moves the window, and the art, up).
@@ -217,7 +201,6 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
   z -= dims.layers.art;
   const backing = box('backing', pw, ph, dims.layers.backing, z,
     new THREE.MeshStandardMaterial({ color: '#8a6f4e', roughness: 0.9 }), true);
-  backing.position.z += offsets[3];
   group.add(backing);
   return group;
 }

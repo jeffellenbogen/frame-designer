@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { vi } from 'vitest';
-import { buildMiteredBar, mouldingProfile, buildFrameGroup, explodeOffsets, disposeFrameGroup, getArtTexture } from '../src/scene/frameMesh';
+import { buildMiteredBar, mouldingProfile, buildFrameGroup, disposeFrameGroup, getArtTexture } from '../src/scene/frameMesh';
 import { defaultFrame } from '../src/model/defaults';
 import { computeFrame } from '../src/calc/frameGeometry';
 
@@ -76,15 +76,6 @@ describe('buildFrameGroup', () => {
     expect(build(f => { f.mat.enabled = false; }).getObjectByName('mat')).toBeUndefined();
   });
 
-  it('explode separates layers along +z', () => {
-    const spec = defaultFrame();
-    const g = buildFrameGroup(spec, computeFrame(spec), { explode: 1 });
-    const zOf = (n: string) => new THREE.Box3().setFromObject(g.getObjectByName(n)!).max.z;
-    expect(zOf('glass')).toBeGreaterThan(zOf('mat'));
-    expect(zOf('mat')).toBeGreaterThan(zOf('art'));
-    expect(zOf('art')).toBeGreaterThan(zOf('backing'));
-  });
-
   it('keeps glass out of the shadow pass and the art from z-fighting or self-shadowing', () => {
     const g = build();
     expect(g.getObjectByName('glass')!.castShadow).toBe(false);
@@ -152,22 +143,3 @@ describe('texture cache and disposal', () => {
   });
 });
 
-describe('explodeOffsets', () => {
-  it('moves the backing and each present layer forward, one step apart', () => {
-    expect(explodeOffsets([true, true, true, true], 2)).toEqual([8, 6, 4, 2]);
-  });
-  it('leaves no gap for absent glass and mat', () => {
-    expect(explodeOffsets([false, false, true, true], 2)).toEqual([0, 0, 4, 2]);
-    expect(explodeOffsets([true, false, true, true], 2)).toEqual([6, 0, 4, 2]);
-  });
-  it('builds adjacent layers exactly one step apart with glass and mat off', () => {
-    const spec = defaultFrame();
-    spec.glass.enabled = false; spec.mat.enabled = false;
-    const dims = computeFrame(spec);
-    const flat = buildFrameGroup(spec, dims), g = buildFrameGroup(spec, dims, { explode: 3 });
-    const z = (grp: THREE.Group, n: string) => new THREE.Box3().setFromObject(grp.getObjectByName(n)!).max.z;
-    expect(g.getObjectByName('glass')).toBeUndefined();
-    expect(z(g, 'art') - z(flat, 'art')).toBeCloseTo(6, 5);
-    expect(z(g, 'backing') - z(flat, 'backing')).toBeCloseTo(3, 5);
-  });
-});
