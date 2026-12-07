@@ -191,14 +191,40 @@ describe('fitForeground with openings and a slightly wrong camera', () => {
     expect(s.detect).toBeGreaterThan(0.9);
   });
 
-  for (const d of [2, 4]) {
-    it(`tolerates a calibration offset of ${d} px`, () => {
-      const off = { ...cam, imageWidth: W + 2 * d, imageHeight: H + 2 * d };
+  for (const [dx, dy] of [[2, 2], [4, 4], [4, 0], [4, -4]]) {
+    it(`tolerates a calibration offset of (${dx}, ${dy}) px`, () => {
+      const off = { ...cam, imageWidth: W + 2 * dx, imageHeight: H + 2 * dy };
       const s = score(fitForeground(scene(false), off, room, photo), false);
       expect(s.detect).toBeGreaterThan(0.85);
-      // Per-wall lines disagree under a calibration error and the lower envelope follows one wall:
-      // at 4 px about 7.5% of clear wall is wrongly masked (the 5% target is not met).
-      expect(s.falsePos).toBeLessThan(d === 2 ? 0.05 : 0.08);
+      expect(s.falsePos).toBeLessThan(0.02);
     });
   }
+
+  it('copes with a wall that is clear only in its top 15% of rows', () => {
+    // Left wall occluded below its top 15% of rows, right wall fully clear (a sofa along the long wall).
+    const isLeft = (x: number, y: number) => {
+      const h = pixelToWall(cam, { x: x + 0.5, y: y + 0.5 }, 'left', room);
+      return !!h && h.x >= 0 && h.x <= room.leftWidth && h.y >= 0 && h.y <= room.wallHeight;
+    };
+    const rows: number[] = [];
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (isLeft(x, y) && !Number.isNaN(trueZ(x + 0.5, y + 0.5))) rows.push(y);
+    const cutRow = rows[Math.floor(rows.length * 0.15)];
+    const sofa = (x: number, y: number) => isLeft(x, y) && y >= cutRow;
+    const data = new Float32Array(W * H).fill(0.2);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const z = trueZ(x + 0.5, y + 0.5);
+      if (!Number.isNaN(z)) data[y * W + x] = 3000 / (sofa(x, y) ? z - 40 : z) + 0.2;
+    }
+    const r = fitForeground({ width: W, height: H, data }, cam, room, photo);
+    if (!r.ok) throw new Error(r.reason);
+    let occN = 0, occOn = 0, clrN = 0, clrOn = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (Number.isNaN(trueZ(x + 0.5, y + 0.5))) continue;
+      const on = r.mask.data[y * W + x] === 255;
+      if (sofa(x, y)) { occN++; if (on) occOn++; } else { clrN++; if (on) clrOn++; }
+    }
+    expect(Math.abs(r.a - 3000) / 3000).toBeLessThan(0.03);
+    expect(occOn / occN).toBeGreaterThan(0.85);
+    expect(clrOn / clrN).toBeLessThan(0.02);
+  });
 });

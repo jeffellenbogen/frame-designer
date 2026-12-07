@@ -14,6 +14,8 @@ export type ForegroundResult =
 
 const WALLS: RoomWall[] = ['right', 'left'];
 const ray: Vec3 = [0, 0, 0];
+/** Which wall (index into WALLS) the last successful wallDepthAt hit. */
+let hitWall = 0;
 
 /**
  * Camera-space depth of the nearest wall point seen through photo pixel (px, py),
@@ -34,7 +36,7 @@ function wallDepthAt(cam: RoomCamera, room: RoomDims, px: number, py: number): n
     const along = wall === 'right' ? c[0] + d[0] * t : room.leftWidth - (c[2] + d[2] * t);
     const size = wallSize(wall, room);
     if (along < 0 || along > size.width || y < 0 || y > size.height) continue;
-    best = t;
+    best = t; hitWall = WALLS.indexOf(wall);
   }
   return best;
 }
@@ -70,13 +72,13 @@ export function fitForeground(
   const sx = photo.width / size.width, sy = photo.height / size.height;
   const step = Math.max(1, Math.round(size.width / 160));
 
-  const invZ: number[] = [], model: number[] = [];
+  const invZ: number[] = [], model: number[] = [], wallOf: number[] = [];
   for (let y = 0; y < size.height; y += step) {
     for (let x = 0; x < size.width; x += step) {
       const px = (x + 0.5) * sx, py = (y + 0.5) * sy;
       const z = wallDepthAt(cam, room, px, py);
       if (Number.isNaN(z)) continue;
-      invZ.push(1 / z);
+      invZ.push(1 / z); wallOf.push(hitWall);
       model.push(sampleBilinear(depth, px / photo.width, py / photo.height));
     }
   }
@@ -101,7 +103,9 @@ export function fitForeground(
   const DROP_LOW = 0.1;
   const KEEP = [0.5, 0.4, 0.3, 0.25, 0.2, 0.2, 0.2, 0.2];
   for (let iter = 0; fit && iter < KEEP.length; iter++) {
-    idx = band(signed(fit), Math.floor(n * DROP_LOW), Math.floor(n * KEEP[iter]));
+    // The negative drop starts at pass 3: the first passes must settle on the clear wall
+    // (a wall clear only near its top would otherwise lose its far anchors).
+    idx = band(signed(fit), iter < 2 ? 0 : Math.floor(n * DROP_LOW), Math.floor(n * KEEP[iter]));
     fit = lineFit(invZ, model, idx) ?? fit;
   }
   if (!fit || !(fit.a > 0)) return mismatch;
@@ -131,6 +135,17 @@ export function fitForeground(
   for (const r of res) if (r <= Math.max(2 * rms, floor)) inliers++;
   const inlierShare = inliers / n;
 
+  // A calibration error gives each wall the same slope but its own intercept. The shared fit
+  // follows the lower envelope; raise each wall's intercept to its own (never lower it, so
+  // openings cannot move it) using the residual rank band [10%, 20%) of that wall.
+  const allRes = signed(fit), lift = WALLS.map(() => 0);
+  WALLS.forEach((_, w) => {
+    const r = allRes.filter((_r, i) => wallOf[i] === w).sort((p, q) => p - q);
+    if (r.length < 50) return;
+    const rb = r.slice(Math.floor(r.length * 0.1), Math.floor(r.length * 0.2));
+    lift[w] = Math.max(0, rb[Math.floor(rb.length / 2)]);
+  });
+
   const mask = emptyMask(size);
   for (let y = 0; y < size.height; y++) {
     for (let x = 0; x < size.width; x++) {
@@ -138,7 +153,8 @@ export function fitForeground(
       const z = wallDepthAt(cam, room, px, py);
       if (Number.isNaN(z)) continue;
       const m = sampleBilinear(depth, px / photo.width, py / photo.height);
-      const zEst = m - b <= 0 ? Infinity : a / (m - b);
+      const bw = b + lift[hitWall];
+      const zEst = m - bw <= 0 ? Infinity : a / (m - bw);
       if (zEst < z - margin) mask.data[y * size.width + x] = 255;
     }
   }
