@@ -121,14 +121,22 @@ export function solveRoom(input: SolveInput): SolveResult {
   const warnings: string[] = [];
   const f35px = input.focal35 !== null && input.focal35 > 0 ? focalPxFrom35(input.focal35, w, h) : null;
   let f: number | null = null;
-  let fromLines = false;
+  let lineF: number | null = null;
   if (vpL && vpR && !isInfinite(vpL) && !isInfinite(vpR)) {
-    const f2 = -((vpL[0] / vpL[2] - cx) * (vpR[0] / vpR[2] - cx) + (vpL[1] / vpL[2] - cy) * (vpR[1] / vpR[2] - cy));
+    const a: Pt = { x: vpL[0] / vpL[2] - cx, y: vpL[1] / vpL[2] - cy };
+    const b: Pt = { x: vpR[0] / vpR[2] - cx, y: vpR[1] / vpR[2] - cy };
+    const f2 = -(a.x * b.x + a.y * b.y);
     if (f2 > 0 && Number.isFinite(f2)) {
-      f = Math.sqrt(f2);
-      fromLines = true;
-      if (f35px !== null && Math.abs(f - f35px) / f35px > 0.15) {
-        warnings.push('The lens value you entered disagrees with the lines by more than 15%; using the value solved from the lines.');
+      lineF = Math.sqrt(f2);
+      const limit = 3 * Math.hypot(w, h);
+      const wellConditioned = Math.hypot(a.x, a.y) <= limit && Math.hypot(b.x, b.y) <= limit;
+      if (wellConditioned || f35px === null) {
+        f = lineF;
+        if (!wellConditioned) {
+          warnings.push('One wall is nearly straight-on to the camera; enter the lens focal length for best accuracy.');
+        } else if (f35px !== null && Math.abs(f - f35px) / f35px > 0.15) {
+          warnings.push('The lens value you entered disagrees with the lines by more than 15%; using the value solved from the lines.');
+        }
       }
     }
   }
@@ -193,7 +201,7 @@ export function solveRoom(input: SolveInput): SolveResult {
   return {
     ok: true,
     camera: { imageWidth: w, imageHeight: h, focalPx: f, rotation, position },
-    solvedFocal35: fromLines ? focal35FromPx(f, w, h) : null,
+    solvedFocal35: lineF !== null ? focal35FromPx(lineF, w, h) : null,
     floorAgreement,
     warnings,
   };

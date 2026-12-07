@@ -138,17 +138,26 @@ describe('solveRoom', () => {
     };
     expect(solve(lines, lens).ok).toBe(false);
   });
+  const straightWorld: Record<string, [Vec3, Vec3]> = {
+    rightCeiling: [[5, 92.5, 0], [90, 92.5, 0]],
+    rightFloor: [[5, 0, 0], [90, 0, 0]],
+    leftCeiling: [[0, 92.5, 5], [0, 92.5, 40]],
+    leftFloor: [[0, 0, 5], [0, 0, 40]],
+  };
   it('solves a wall seen straight-on', () => {
     const cam = lookCamera([47, 46, 150], [47, 46, 0], 0, 1000, W, H);
-    const world: Record<string, [Vec3, Vec3]> = {
-      rightCeiling: [[5, 92.5, 0], [90, 92.5, 0]],
-      rightFloor: [[5, 0, 0], [90, 0, 0]],
-      leftCeiling: [[0, 92.5, 5], [0, 92.5, 40]],
-      leftFloor: [[0, 0, 5], [0, 0, 40]],
-    };
-    const r = ok(solve(projectLines(cam, world), lens));
+    const r = ok(solve(projectLines(cam, straightWorld), lens));
     r.camera.position.forEach((v, i) => expect(Math.abs(v - cam.position[i])).toBeLessThan(1e-6));
-    expect(r.solvedFocal35).toBeNull();
+    expect(maxWallError(cam, r.camera)).toBeLessThan(1e-6);
+  });
+  it('nearly straight-on uses the lens', () => {
+    const cam = lookCamera([47, 46, 150], [52, 46, 0], 0, 1000, W, H);
+    const lines = noisy(projectLines(cam, straightWorld), 1);
+    const r = ok(solve(lines, lens));
+    expect(Math.abs(r.camera.focalPx - 1000)).toBeLessThan(1e-6);
+    expect(maxWallError(cam, r.camera)).toBeLessThanOrEqual(1.0);
+    const noLens = ok(solve(lines, null));
+    expect(noLens.warnings.some((m) => m.includes('nearly straight-on'))).toBe(true);
   });
   it('warns when the solved lens disagrees', () => {
     const r = ok(solve(clean, lens * 1.3));
