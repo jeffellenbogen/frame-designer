@@ -113,6 +113,15 @@ describe('buildFrameGroup', () => {
     expect(boxOf('backing').min.z).toBeGreaterThanOrEqual(0);
   });
 
+  it('centers the art on the mat window', () => {
+    const g = build(f => { f.mat.revealBottom = 3; });
+    const art = new THREE.Box3().setFromObject(g.getObjectByName('art')!).getCenter(new THREE.Vector3());
+    expect(art.y).toBeCloseTo(0.25, 6);
+    expect(art.x).toBeCloseTo(0, 6);
+    const even = new THREE.Box3().setFromObject(build().getObjectByName('art')!).getCenter(new THREE.Vector3());
+    expect(even.y).toBeCloseTo(0, 6);
+  });
+
   it('does not throw on an impossible moulding', () => {
     const g = build(f => { f.moulding.rabbetWidth = 1.5; f.moulding.rabbetDepth = 0.75; });
     const box = new THREE.Box3().setFromObject(g);

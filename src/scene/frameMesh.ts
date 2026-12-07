@@ -198,6 +198,13 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
   }
   const art = buildArt(spec, pw, ph, z - dims.layers.art / 2);
   art.position.z += offsets[2];
+  if (present[1]) {
+    // Center the art on the mat window, which sits off-center when the reveals differ
+    // (a weighted bottom moves the window, and the art, up).
+    const off = dims.matWindowOffset!;
+    art.position.x = (off.left - off.right) / 2;
+    art.position.y = (off.bottom - off.top) / 2;
+  }
   group.add(art);
   z -= dims.layers.art;
   const backing = box('backing', pw, ph, dims.layers.backing, z,
