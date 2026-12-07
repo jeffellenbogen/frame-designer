@@ -153,12 +153,12 @@ describe('texture cache and disposal', () => {
 });
 
 describe('explodeOffsets', () => {
-  it('steps each present layer forward from the backing', () => {
-    expect(explodeOffsets([true, true, true, true], 2)).toEqual([6, 4, 2, 0]);
+  it('moves the backing and each present layer forward, one step apart', () => {
+    expect(explodeOffsets([true, true, true, true], 2)).toEqual([8, 6, 4, 2]);
   });
   it('leaves no gap for absent glass and mat', () => {
-    expect(explodeOffsets([false, false, true, true], 2)).toEqual([0, 0, 2, 0]);
-    expect(explodeOffsets([true, false, true, true], 2)).toEqual([4, 0, 2, 0]);
+    expect(explodeOffsets([false, false, true, true], 2)).toEqual([0, 0, 4, 2]);
+    expect(explodeOffsets([true, false, true, true], 2)).toEqual([6, 0, 4, 2]);
   });
   it('builds adjacent layers exactly one step apart with glass and mat off', () => {
     const spec = defaultFrame();
@@ -167,7 +167,7 @@ describe('explodeOffsets', () => {
     const flat = buildFrameGroup(spec, dims), g = buildFrameGroup(spec, dims, { explode: 3 });
     const z = (grp: THREE.Group, n: string) => new THREE.Box3().setFromObject(grp.getObjectByName(n)!).max.z;
     expect(g.getObjectByName('glass')).toBeUndefined();
-    expect(z(g, 'art') - z(flat, 'art')).toBeCloseTo(3, 5);
-    expect(z(g, 'backing')).toBeCloseTo(z(flat, 'backing'), 5);
+    expect(z(g, 'art') - z(flat, 'art')).toBeCloseTo(6, 5);
+    expect(z(g, 'backing') - z(flat, 'backing')).toBeCloseTo(3, 5);
   });
 });

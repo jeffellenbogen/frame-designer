@@ -144,12 +144,12 @@ function buildArt(spec: FrameSpec, pw: number, ph: number, zCenter: number): THR
 }
 
 /**
- * Forward z offset per layer [glass, mat, art, backing]: the backing stays put and each present
- * layer in front of it steps forward by one more `step`. Absent layers get 0 and leave no gap.
+ * Forward z offset per layer [glass, mat, art, backing]. The moulding stays at 0; the backing,
+ * then each present layer in front of it, steps one more `step` forward. Absent layers get 0 and leave no gap.
  */
 export function explodeOffsets(present: boolean[], step: number): number[] {
   const offsets: number[] = [];
-  let n = 0;
+  let n = 1;
   for (let i = present.length - 1; i >= 0; i--) { offsets[i] = present[i] ? n * step : 0; if (present[i]) n++; }
   return offsets;
 }
@@ -217,6 +217,7 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
   z -= dims.layers.art;
   const backing = box('backing', pw, ph, dims.layers.backing, z,
     new THREE.MeshStandardMaterial({ color: '#8a6f4e', roughness: 0.9 }), true);
+  backing.position.z += offsets[3];
   group.add(backing);
   return group;
 }

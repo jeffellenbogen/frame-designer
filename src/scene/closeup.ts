@@ -8,11 +8,11 @@ const LABEL_NAMES: [string, string][] = [['glass', 'Glass'], ['mat', 'Mat'], ['a
 
 /**
  * Exploded-view gap between adjacent layers, in inches: the stack spreads over about a quarter
- * of the frame's larger outer dimension, with at least 1" between layers.
+ * of the frame's larger outer dimension (the moulding is one more stop, hence +1), at least 1" between layers.
  */
 export function explodeStep(dims: FrameDims, presentCount: number): number {
   const n = Math.max(presentCount, 1);
-  return Math.max(1, (0.25 * Math.max(dims.outer.width, dims.outer.height)) / n);
+  return Math.max(1, (0.45 * Math.max(dims.outer.width, dims.outer.height)) / (n + 1));
 }
 
 /** Layers present in the build (names match the meshes buildFrameGroup creates). */
@@ -99,7 +99,7 @@ export class Closeup {
   private spec: FrameSpec | null = null;
   private dims: FrameDims | null = null;
   private ro: ResizeObserver;
-  private labels: { el: HTMLElement; anchor: THREE.Vector3 }[] = [];
+  private labels: { el: HTMLElement; line: SVGLineElement; dot: SVGCircleElement; anchor: THREE.Vector3 }[] = [];
   private labelLayer: HTMLElement | null = null;
   private stackDepth = 0;
 
@@ -162,40 +162,60 @@ export class Closeup {
     this.labels = [];
   }
 
-  /** One HTML label per present layer, anchored to the layer's right edge; staggered in y so they don't collide. */
+  /** One HTML label per present layer, front to back, in a column at the panel's right with a leader to the layer. */
   private buildLabels(group: THREE.Group): void {
     const layer = document.createElement('div');
     layer.className = 'closeup-labels';
     layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden;';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('style', 'position:absolute;inset:0;width:100%;height:100%;overflow:visible;');
+    layer.appendChild(svg);
     const items: [string, string][] = [...LABEL_NAMES.filter(([n]) => group.getObjectByName(n)), ['bar-right', 'Frame']];
-    items.forEach(([name, text], i) => {
+    for (const [name, text] of items) {
       const box = new THREE.Box3().setFromObject(group.getObjectByName(name)!);
       const c = box.getCenter(new THREE.Vector3());
-      const h = box.getSize(new THREE.Vector3()).y;
-      // glass first (top) ... frame last (lower), at right edge of the layer
-      const y = name === 'bar-right' ? 0 : h * (0.4 - 0.2 * i);
       const el = document.createElement('div');
       el.textContent = text;
       el.style.cssText = 'position:absolute;left:0;top:0;white-space:nowrap;font:600 12px system-ui,sans-serif;color:#2b2620;'
-        + 'background:rgba(255,255,255,0.85);padding:1px 6px;border-radius:3px;border:1px solid rgba(0,0,0,0.2);visibility:hidden;';
+        + 'background:rgba(255,255,255,0.88);padding:1px 6px;border-radius:3px;border:1px solid rgba(0,0,0,0.2);';
       layer.appendChild(el);
-      this.labels.push({ el, anchor: new THREE.Vector3(box.max.x, y, c.z) });
-    });
+      const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      line.setAttribute('stroke', 'rgba(43,38,32,0.6)');
+      line.setAttribute('stroke-width', '1');
+      svg.appendChild(line);
+      const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      dot.setAttribute('r', '2.5');
+      dot.setAttribute('fill', '#2b2620');
+      svg.appendChild(dot);
+      this.labels.push({ el, line, dot, anchor: new THREE.Vector3(box.max.x, 0, c.z) });
+    }
     if (getComputedStyle(this.container).position === 'static') this.container.style.position = 'relative';
     this.container.appendChild(layer);
     this.labelLayer = layer;
   }
 
+  private labelColumnWidth(): number {
+    return Math.min(84, this.container.clientWidth * 0.3);
+  }
+
   private positionLabels(): void {
-    if (!this.labels.length) return;
+    const n = this.labels.length;
+    if (!n) return;
     const w = this.container.clientWidth, h = this.container.clientHeight;
+    const colX = w - this.labelColumnWidth() + 14;
+    const gap = Math.min(30, Math.max((h - 20) / n, 18));
+    const top = (h - gap * (n - 1)) / 2;
     const v = new THREE.Vector3();
-    for (const { el, anchor } of this.labels) {
+    this.labels.forEach(({ el, line, dot, anchor }, i) => {
       v.copy(anchor).project(this.camera);
-      const x = (v.x * 0.5 + 0.5) * w + 8, y = (-v.y * 0.5 + 0.5) * h;
-      el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translateY(-50%)`;
-      el.style.visibility = v.z < 1 ? 'visible' : 'hidden';
-    }
+      const ax = (v.x * 0.5 + 0.5) * w, ay = (-v.y * 0.5 + 0.5) * h;
+      const hh = el.offsetHeight / 2;
+      const ly = Math.min(Math.max(top + i * gap, hh + 2), h - hh - 2);
+      el.style.transform = `translate(${colX.toFixed(1)}px, ${(ly - hh).toFixed(1)}px)`;
+      line.setAttribute('x1', ax.toFixed(1)); line.setAttribute('y1', ay.toFixed(1));
+      line.setAttribute('x2', (colX).toFixed(1)); line.setAttribute('y2', ly.toFixed(1));
+      dot.setAttribute('cx', ax.toFixed(1)); dot.setAttribute('cy', ay.toFixed(1));
+    });
   }
 
   private rebuild(): void {
@@ -238,8 +258,8 @@ export class Closeup {
           const Z = Math.max(this.stackDepth, D);
           const ry = (yaw * Math.PI) / 180, rp = (pitch * Math.PI) / 180;
           target = new THREE.Vector3(0, 0, Z / 2);
-          // projected extent of the W x H x Z box, with room on the right for the labels
-          fitW = (W * Math.cos(ry) + Z * Math.sin(ry)) * 1.3;
+          // projected extent of the W x H x Z box; the label column is excluded via a view offset below
+          fitW = (W * Math.cos(ry) + Z * Math.sin(ry)) * 1.08;
           fitH = (H * Math.cos(rp) + (W * Math.sin(ry) + Z * Math.cos(ry)) * Math.sin(rp)) * 1.15;
         }
         break;
@@ -250,7 +270,13 @@ export class Closeup {
     const y = (yaw * Math.PI) / 180, p = (pitch * Math.PI) / 180;
     const dir = new THREE.Vector3(Math.sin(y) * Math.cos(p), Math.sin(p), Math.cos(y) * Math.cos(p));
     const t = Math.tan((this.camera.fov * Math.PI) / 360);
-    const dist = Math.max(fitH / (2 * t), fitW / (2 * t * this.camera.aspect));
+    // Exploded: reserve a column at the right of the panel for labels by fitting into the rest of
+    // the width and sliding the view window so the stack sits left of the column.
+    const pw = Math.max(this.container.clientWidth, 1), ph = Math.max(this.container.clientHeight, 1);
+    const lp = this.view === 'exploded' && this.labels.length ? this.labelColumnWidth() : 0;
+    if (lp) this.camera.setViewOffset(pw, ph, lp / 2, 0, pw, ph); else this.camera.clearViewOffset();
+    const aspect = (pw - lp) / ph;
+    const dist = Math.max(fitH / (2 * t), fitW / (2 * t * aspect));
     this.camera.position.copy(target).addScaledVector(dir, dist);
     this.camera.lookAt(target);
     // Depth precision scales with the near plane; a near plane tied to the distance keeps the
