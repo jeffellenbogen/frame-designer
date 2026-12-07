@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import { pixelToWall, type RoomCamera } from '../../src/calc/calibration';
+import { fitForeground, type DepthMap } from '../../src/calc/foreground';
+import { maskSize } from '../../src/calc/mask';
+import { wallSize, wallToWorld, type RoomWall } from '../../src/calc/roomGeometry';
+import { lookCamera, TRUTH_ROOM } from '../helpers/roomCamera';
+
+const W = 320, H = 240;
+const room = TRUTH_ROOM;
+const cam: RoomCamera = lookCamera([80, 62, 110], [20, 48, 25], 0.03, 125, W, H);
+
+/** Independent wall depth: nearest in-extent wall hit via pixelToWall, then z of R*(P-C). */
+function trueZ(x: number, y: number): number {
+  let best = NaN;
+  for (const wall of ['left', 'right'] as RoomWall[]) {
+    const h = pixelToWall(cam, { x, y }, wall, room);
+    if (!h) continue;
+    const s = wallSize(wall, room);
+    if (h.x < 0 || h.x > s.width || h.y < 0 || h.y > s.height) continue;
+    const p = wallToWorld(wall, h.x, h.y, room), r = cam.rotation, c = cam.position;
+    const z = r[6] * (p[0] - c[0]) + r[7] * (p[1] - c[1]) + r[8] * (p[2] - c[2]);
+    if (!(z > 0) || !(Number.isNaN(best) || z < best)) continue;
+    best = z;
+  }
+  return best;
+}
+
+const inTable = (x: number, y: number) => x >= 0.3 * W && x < 0.6 * W && y >= 0.6 * H && y < 0.85 * H;
+const inBlob = (x: number, y: number) => Math.hypot(x - 0.35 * W, y - 0.3 * H) < 18;
+const inBlob2 = (x: number, y: number) => Math.hypot(x - 0.55 * W, y - 0.4 * H) < 18;
+
+function synth(scale = 1, blob2Offset = 3): DepthMap {
+  const data = new Float32Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const z = trueZ(x + 0.5, y + 0.5);
+    let m = 0.2;
+    if (!Number.isNaN(z)) {
+      const zz = inTable(x, y) ? z - 40 : inBlob(x, y) ? z - 60 : inBlob2(x, y) ? z - blob2Offset : z;
+      m = 3000 / zz + 0.2;
+    }
+    data[y * W + x] = m * scale;
+  }
+  return { width: W, height: H, data };
+}
+
+const photo = { width: W, height: H };
+const maskOf = (d: DepthMap) => {
+  const r = fitForeground(d, cam, room, photo);
+  if (!r.ok) throw new Error(r.reason);
+  return r;
+};
+
+describe('fitForeground', () => {
+  const r = maskOf(synth());
+  const at = (x: number, y: number) => r.mask.data[y * r.mask.width + x];
+
+  it('recovers the depth fit', () => {
+    expect(Math.abs(r.a - 3000) / 3000).toBeLessThan(0.02);
+    expect(Math.abs(r.b - 0.2)).toBeLessThan(0.05);
+    expect(r.inlierShare).toBeGreaterThan(0.5);
+  });
+
+  it('marks the table and chandelier, not the plain wall', () => {
+    let tableWall = 0, tableOn = 0, plainWall = 0, plainOn = 0, blobWall = 0, blobOn = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (Number.isNaN(trueZ(x + 0.5, y + 0.5))) continue;
+      const on = at(x, y) === 255;
+      if (inTable(x, y)) { tableWall++; if (on) tableOn++; }
+      else if (inBlob(x, y)) { blobWall++; if (on) blobOn++; }
+      else if (!inBlob2(x, y)) { plainWall++; if (on) plainOn++; }
+    }
+    expect(tableWall).toBeGreaterThan(500);
+    expect(blobWall).toBeGreaterThan(100);
+    expect(tableOn / tableWall).toBeGreaterThan(0.95);
+    expect(blobOn / blobWall).toBeGreaterThan(0.95);
+    expect(plainOn / plainWall).toBeLessThan(0.01);
+  });
+
+  it('leaves a blob only 3 inches in front of the wall clear', () => {
+    let wall = 0, on = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (!inBlob2(x, y) || Number.isNaN(trueZ(x + 0.5, y + 0.5))) continue;
+      wall++; if (at(x, y) === 255) on++;
+    }
+    expect(wall).toBeGreaterThan(100);
+    expect(on / wall).toBeLessThan(0.01);
+  });
+
+  it('is unchanged when the model value is scaled by 10', () => {
+    const s = maskOf(synth(10));
+    expect(s.mask.data).toEqual(r.mask.data);
+  });
+
+  it('sizes the mask from the photo', () => {
+    const big = fitForeground(synth(), lookCamera([80, 62, 110], [20, 48, 25], 0.03, 1000, 2560, 1920), room, { width: 2560, height: 1920 });
+    expect(big.ok).toBe(true);
+    if (big.ok) {
+      const s = maskSize({ width: 2560, height: 1920 });
+      expect([big.mask.width, big.mask.height]).toEqual([s.width, s.height]);
+      expect(big.mask.data.length).toBe(s.width * s.height);
+    }
+  });
+
+  it('fails on a constant depth map', () => {
+    const flat = { width: W, height: H, data: new Float32Array(W * H).fill(0.7) };
+    expect(fitForeground(flat, cam, room, photo).ok).toBe(false);
+  });
+});
