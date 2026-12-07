@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createStore, exportProject, importProject } from '../src/model/store';
+import { createStore, exportProject, importProject, readProjectFile } from '../src/model/store';
 import { defaultAllowances, defaultProject } from '../src/model/defaults';
 import { computeFrame } from '../src/calc/frameGeometry';
 import { computeCutList } from '../src/calc/cutList';
@@ -141,5 +141,41 @@ describe('duplicate failure', () => {
     expect(() => s.duplicate(p.id)).toThrow(/storage is full/);
     expect(s.load(p.id)).not.toBeNull();
     expect(s.list()).toHaveLength(1);
+  });
+});
+
+describe('photos in project files', () => {
+  it('exports photos only when given', () => {
+    const p = defaultProject('wall');
+    expect(JSON.parse(exportProject(p, { k: 'data:image/jpeg;base64,AAAA' })).photos.k).toBe('data:image/jpeg;base64,AAAA');
+    expect('photos' in JSON.parse(exportProject(p))).toBe(false);
+    expect('photos' in JSON.parse(exportProject(p, {}))).toBe(false);
+  });
+  it('readProjectFile round trips project and photos', () => {
+    const p = defaultProject('wall');
+    const r = readProjectFile(exportProject(p, { k: 'data:image/png;base64,QQ==' }));
+    expect(r.project.name).toBe(p.name);
+    expect(r.photos).toEqual({ k: 'data:image/png;base64,QQ==' });
+  });
+  it('readProjectFile without photos gives {}', () => {
+    expect(readProjectFile(exportProject(defaultProject('wall'))).photos).toEqual({});
+  });
+  it('drops photo values that are not image data URLs', () => {
+    const p = defaultProject('wall');
+    const r = readProjectFile(exportProject(p, { a: 'data:image/jpeg;base64,AA', b: 'http://evil/x.png', c: 'data:text/html,hi' }));
+    expect(r.photos).toEqual({ a: 'data:image/jpeg;base64,AA' });
+  });
+  it('damaged room loads as null through load and importProject', () => {
+    const p = defaultProject('wall');
+    (p as unknown as { room: unknown }).room = { photo: { key: 'x', width: -1, height: 5 } };
+    const st = memStorage();
+    st.setItem('fd:project:' + p.id, JSON.stringify(p));
+    expect(createStore(st).load(p.id)!.room).toBeNull();
+    expect(importProject(exportProject(p)).room).toBeNull();
+  });
+  it('keeps a valid room through import', () => {
+    const p = defaultProject('wall');
+    p.room = { photo: { key: 'k', width: 10, height: 10 }, wallHeight: 96, leftWidth: 100, rightWidth: 100, focal35: null, lines: {} };
+    expect(importProject(exportProject(p)).room).toEqual(p.room);
   });
 });

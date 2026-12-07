@@ -1,6 +1,6 @@
 {
   "name": "frame-designer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "scripts": {
     "test": "vitest run",
     "dev": "vite",
@@ -12,6 +12,7 @@
   },
   "devDependencies": {
     "@types/three": "^0.187.0",
+    "fake-indexeddb": "^6.2.9",
     "jsdom": "^29.1.1",
     "typescript": "^7.0.2",
     "vite": "^8.4.1",

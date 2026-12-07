@@ -1,7 +1,8 @@
 import type { FrameDims, FrameSpec, Project } from '../model/types';
+import { roomWallOf } from '../model/room';
 import { BACKING_THICKNESS, GLASS_THICKNESS, MAT_COLORS, MAT_THICKNESS, WOOD_TONES } from '../model/defaults';
 import {
-  button, checkField, el, inchField, presetInchField, section, setFieldDisabled, setFieldValue, swatchField,
+  button, checkField, el, inchField, presetInchField, section, selectField, setFieldDisabled, setFieldValue, swatchField,
 } from './fields';
 import { downscaleImage } from './image';
 
@@ -146,7 +147,12 @@ export function renderFrameForm(project: Project, frame: FrameSpec, dims: FrameD
   if (project.mode !== 'frame') {
     px = inchField('Center from left', frame.placement.x, n => { frame.placement.x = n; onChange(); }, { commit: 'change' });
     py = inchField('Center height', frame.placement.y, n => { frame.placement.y = n; onChange(); }, { commit: 'change' });
-    root.append(section('Placement', pair(px, py), el('p', 'help', 'Height is to the frame center, from the floor. Drag the frame on the wall to move it.')));
+    const wall = project.mode === 'room'
+      ? [selectField('Wall', [{ label: 'Left', value: 'left' }, { label: 'Right', value: 'right' }], roomWallOf(frame), v => {
+        frame.placement.wall = v; onChange();
+      })]
+      : [];
+    root.append(section('Placement', ...wall, pair(px, py), el('p', 'help', 'Height is to the frame center, from the floor. Drag the frame on the wall to move it.')));
   }
 
   return {

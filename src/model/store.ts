@@ -1,6 +1,7 @@
 import type { Board, Project, ProjectMode, ShopAllowances } from './types';
 import { defaultAllowances } from './defaults';
 import { APP_VERSION } from '../version';
+import { sanitizeRoom } from './room';
 
 export type SaveResult = { ok: true } | { ok: false; reason: 'quota' | 'unknown' };
 export interface ProjectSummary { id: string; name: string; mode: ProjectMode; updatedAt: string }
@@ -101,14 +102,21 @@ export function withShopDefaults(p: Project): Project {
     allowances,
     sticks: raw.sticks === 2 ? 2 : 1,
     orientation: raw.orientation === 'face' || raw.orientation === 'edge' ? raw.orientation : 'auto',
+    room: sanitizeRoom(raw.room),
   };
 }
 
-export function exportProject(p: Project): string {
-  return JSON.stringify({ app: 'frame-designer', appVersion: APP_VERSION, project: p }, null, 2);
+export function exportProject(p: Project, photos?: Record<string, string>): string {
+  const wrapper: Record<string, unknown> = { app: 'frame-designer', appVersion: APP_VERSION, project: p };
+  if (photos && Object.keys(photos).length > 0) wrapper.photos = photos;
+  return JSON.stringify(wrapper, null, 2);
 }
 
 export function importProject(json: string): Project {
+  return readProjectFile(json).project;
+}
+
+export function readProjectFile(json: string): { project: Project; photos: Record<string, string> } {
   let data: unknown;
   try {
     data = JSON.parse(json);
@@ -129,5 +137,12 @@ export function importProject(json: string): Project {
   ) {
     throw new Error('This is not a valid project file (missing frames, wall, or mode).');
   }
-  return withShopDefaults({ ...(candidate as unknown as Project), id: crypto.randomUUID() });
+  const photos: Record<string, string> = {};
+  if (isObj(data.photos)) {
+    for (const [k, v] of Object.entries(data.photos)) {
+      if (typeof v === 'string' && v.startsWith('data:image/')) photos[k] = v;
+    }
+  }
+  const project = withShopDefaults({ ...(candidate as unknown as Project), id: crypto.randomUUID() });
+  return { project, photos };
 }

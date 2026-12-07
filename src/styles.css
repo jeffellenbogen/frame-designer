@@ -283,6 +283,14 @@ body {
 .art-status:empty { display: none; }
 .art-status.error { color: var(--error); }
 
+/* room */
+.room-thumb { border-radius: 6px; overflow: hidden; background: #f1ede7; border: 1px solid var(--line); min-height: 48px; }
+.room-thumb canvas { display: block; width: 100%; height: auto; }
+.room-walls { margin: 0; font: 12.5px var(--mono); color: var(--muted); }
+.room-status { margin: 0; font-size: 13px; font-weight: 500; color: var(--warn); }
+.room-status.ok { color: var(--ok); }
+.room-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
 /* ---------- right panel ---------- */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
 .card-title {
@@ -364,6 +372,43 @@ body {
 .project-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-meta { font-size: 12.5px; color: var(--muted); }
 .project-actions { display: flex; gap: 4px; flex-shrink: 0; }
+
+/* ---------- room calibration overlay ---------- */
+.calibrator-overlay { position: fixed; inset: 0; z-index: 50; display: grid; grid-template-columns: 340px 1fr; background: #1d1b19; }
+.cal-side { overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+.cal-title { margin: 0; font-size: 17px; font-weight: 650; }
+.cal-instruction { margin: 0; font-size: 13px; color: var(--muted); }
+.cal-lines { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.cal-line { display: flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--card); cursor: pointer; }
+.cal-line.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); background: var(--accent-soft); }
+.cal-line-pick { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border: 0; background: none; font: 13px var(--sans); color: var(--text); text-align: left; cursor: pointer; }
+.cal-line-pick:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius); }
+.cal-chip { width: 14px; height: 14px; border-radius: 50%; flex-shrink: 0; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .15); }
+.cal-line-name { flex: 1; }
+.cal-line-state { font-size: 12px; color: var(--faint); }
+.cal-line.is-set .cal-line-state { color: var(--ok); font-weight: 600; }
+.cal-line-clear { margin-right: 4px; }
+.cal-line-clear:disabled { visibility: hidden; }
+.cal-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.cal-fields .field-control { gap: 6px; }
+.cal-fields > :last-child { grid-column: 1 / -1; }
+.cal-unit { font-size: 12px; color: var(--muted); }
+.cal-note { font-size: 11.5px; color: var(--faint); }
+.cal-status { padding: 8px 10px; border-radius: 6px; border-left: 3px solid #d99a2b; background: var(--warn-soft); font-size: 13px; }
+.cal-status.ok { border-color: var(--ok); background: #e8f1ea; }
+.cal-status p { margin: 0; }
+.cal-status-main { font-weight: 650; }
+.cal-status.ok .cal-status-main { color: var(--ok); }
+.cal-status-sub { color: var(--muted); font-variant-numeric: tabular-nums; }
+.cal-status-warn { color: var(--warn); margin-top: 4px !important; }
+.cal-previews { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.cal-preview { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.cal-preview figcaption { font-size: 12px; color: var(--muted); }
+.cal-preview-canvas { width: 100%; height: auto; display: block; border: 1px solid var(--line); border-radius: 4px; background: #e2ddd5; min-height: 60px; }
+.cal-done { margin-top: auto; align-self: stretch; padding-top: 9px; padding-bottom: 9px; }
+.cal-stage { position: relative; min-width: 0; overflow: hidden; }
+.cal-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; touch-action: none; }
+.cal-canvas.over-handle { cursor: move; }
 
 /* ---------- shop sheet ---------- */
 .shop-sheet-overlay { position: fixed; inset: 0; z-index: 50; background: var(--bg); overflow-y: auto; }

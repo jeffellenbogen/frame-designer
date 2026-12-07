@@ -1,17 +1,24 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { FrameDims, FrameSpec, Project } from '../model/types';
+import { roomWallOf } from '../model/room';
+import { solveProjectRoom, type RoomCamera } from '../calc/calibration';
+import { wallFrame, wallSize, wallToWorld, worldToWall, type RoomDims } from '../calc/roomGeometry';
 import { buildFrameGroup, disposeFrameGroup } from './frameMesh';
 import { clampPlacement, placementToWorld } from './placement';
+import { aimRoomLight, buildRoomEnv, makeWallTextures, srgbTexture, type WallTextures } from './roomEnv';
+import { fitDistance, roomViewPose, threeCameraFrom, type RoomView } from './roomViews';
 
-export type ViewName = 'front' | 'angle' | 'orbit';
+export type ViewName = 'front' | 'angle' | 'orbit' | RoomView;
 
-const FILL = 0.85;
+const FOV = 30;
 const TWEEN_MS = 400;
 /** Same as --accent in styles.css. */
 const ACCENT = 0x8f5530;
 
 interface Entry { group: THREE.Group; sig: string; spec: FrameSpec; dims: FrameDims }
+/** The corner scene's inputs, present only when room mode has a room, its photo and a camera solve. */
+interface RoomScene { room: RoomDims; cam: RoomCamera; sig: string }
 
 function disposeObject(o: THREE.Object3D): void {
   o.traverse(c => {
@@ -45,7 +52,7 @@ export class Viewport {
 
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(30, 1, 1, 2000);
+  private camera = new THREE.PerspectiveCamera(FOV, 1, 1, 2000);
   private controls: OrbitControls;
   private env = new THREE.Group();
   private envSig = '';
@@ -58,8 +65,12 @@ export class Viewport {
   private ro: ResizeObserver;
   private raycaster = new THREE.Raycaster();
   private plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
-  private drag: { id: string; offset: THREE.Vector3 } | null = null;
+  private drag: { id: string; offset: THREE.Vector3; plane: THREE.Plane } | null = null;
   private fitKey = '';
+  private dimsById = new Map<string, FrameDims>();
+  private photo: { key: string; canvas: HTMLCanvasElement } | null = null;
+  private rs: RoomScene | null = null;
+  private tex: { sig: string; t: WallTextures } | null = null;
 
   constructor(private container: HTMLElement) {
     // Logarithmic depth: the wall view puts the camera hundreds of inches from layers a few thousandths apart.
@@ -96,6 +107,10 @@ export class Viewport {
 
   update(project: Project, dimsById: Map<string, FrameDims>): void {
     this.project = project;
+    this.dimsById = dimsById;
+    const wasPhoto = this.photoView();
+    this.rs = this.roomScene(project);
+    if (wasPhoto !== this.photoView()) this.resize(false);
     const frameMode = project.mode === 'frame';
     const visible = frameMode
       ? project.frames.filter(f => f.id === (project.selectedFrameId ?? project.frames[0]?.id)).slice(0, 1)
@@ -122,13 +137,29 @@ export class Viewport {
     }
     this.buildEnv(project, frameMode);
     this.updateOutline(project);
-    const key = frameMode ? `f:${[...keep][0] ?? ''}:${[...this.entries.values()][0]?.sig ?? ''}` : `w:${this.envSig}`;
+    const key = frameMode ? `f:${[...keep][0] ?? ''}:${[...this.entries.values()][0]?.sig ?? ''}` : this.rs ? `r:${this.rs.sig}` : `w:${this.envSig}`;
     if (key !== this.fitKey) { this.fitKey = key; this.setView(this.view, true); }
   }
 
+  /** The stored room photo (key as in RoomSetup.photo.key), or null when it isn't loaded. */
+  setRoomPhoto(photo: { key: string; canvas: HTMLCanvasElement } | null): void {
+    this.photo = photo;
+    if (this.project) this.update(this.project, this.dimsById);
+  }
+
   setView(v: ViewName, instant = false): void {
+    const wasPhoto = this.photoView();
     this.view = v;
     this.controls.enabled = v === 'orbit';
+    if (this.project && this.project.mode !== 'frame') this.buildEnv(this.project, false);
+    if (wasPhoto !== this.photoView()) this.resize(false);
+    if (v !== 'photo' || !this.rs) this.setLens(FOV, this.camera.aspect);
+    if (v === 'orbit') {
+      // keep the camera and its current look-at target exactly as they are
+      this.tween = null;
+      return;
+    }
+    if (this.rs) { this.setRoomView(this.rs, v, instant); return; }
     const { center, w, h } = this.subject();
     const yaw = v === 'angle' ? (35 * Math.PI) / 180 : 0;
     const pitch = v === 'angle' ? (10 * Math.PI) / 180 : 0;
@@ -136,11 +167,24 @@ export class Viewport {
     // turned 35 degrees, the near edge looms larger than the flat fit allows for, so step back a little
     const dist = this.fitDistance(w, h) * (v === 'angle' ? 1.15 : 1);
     const toPos = center.clone().addScaledVector(dir, dist);
-    if (v === 'orbit') {
-      // keep the camera and its current look-at target exactly as they are
+    this.moveCamera(toPos, center, instant);
+  }
+
+  private setRoomView(rs: RoomScene, v: ViewName, instant: boolean): void {
+    if (v === 'photo') {
+      const t = threeCameraFrom(rs.cam);
       this.tween = null;
+      this.camera.position.copy(t.position); this.camera.quaternion.copy(t.quaternion);
+      this.setLens(t.fov, t.aspect);
+      // something sensible to orbit around if the user switches to orbit from here
+      this.controls.target.copy(t.position).add(new THREE.Vector3(0, 0, -100).applyQuaternion(t.quaternion));
       return;
     }
+    const pose = roomViewPose(v === 'left' || v === 'right' ? v : 'corner', rs.room, this.camera.fov, this.camera.aspect);
+    this.moveCamera(pose.position, pose.target, instant);
+  }
+
+  private moveCamera(toPos: THREE.Vector3, center: THREE.Vector3, instant: boolean): void {
     if (instant) {
       this.camera.position.copy(toPos);
       this.controls.target.copy(center);
@@ -175,6 +219,7 @@ export class Viewport {
     for (const e of this.entries.values()) { this.scene.remove(e.group); disposeFrameGroup(e.group); }
     this.entries.clear();
     this.clearEnv();
+    this.disposeTextures();
     this.outline.geometry.dispose();
     (this.outline.material as THREE.Material).dispose();
     this.renderer.dispose();
@@ -184,7 +229,15 @@ export class Viewport {
   // ---- internals ----
 
   private positionEntry(e: Entry, frameMode: boolean): void {
+    e.group.rotation.y = 0;
     if (frameMode || !this.project) { e.group.position.set(0, 0, 0); return; }
+    if (this.rs) {
+      const { room } = this.rs, w = roomWallOf(e.spec);
+      const c = clampPlacement(e.spec.placement, e.dims.outer, wallSize(w, room));
+      e.group.position.set(...wallToWorld(w, c.x, c.y, room));
+      e.group.rotation.y = wallFrame(w, room).rotationY;
+      return;
+    }
     const wall = this.project.wall;
     e.group.position.copy(placementToWorld(clampPlacement(e.spec.placement, e.dims.outer, wall), wall));
   }
@@ -201,8 +254,36 @@ export class Viewport {
   }
 
   private fitDistance(w: number, h: number): number {
-    const t = Math.tan((this.camera.fov * Math.PI) / 360);
-    return Math.max(h / FILL / (2 * t), w / FILL / (2 * t * this.camera.aspect));
+    return fitDistance(w, h, this.camera.fov, this.camera.aspect);
+  }
+
+  private setLens(fov: number, aspect: number): void {
+    if (this.camera.fov === fov && this.camera.aspect === aspect) return;
+    this.camera.fov = fov; this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private photoView(): boolean { return this.view === 'photo' && this.rs !== null; }
+
+  private roomScene(p: Project): RoomScene | null {
+    const room = p.room, photo = this.photo;
+    if (p.mode !== 'room' || !room || !photo || photo.key !== room.photo.key) return null;
+    const sig = JSON.stringify(room);
+    if (this.rs?.sig === sig) return this.rs;
+    const r = solveProjectRoom(room);
+    return r.ok ? { room: { wallHeight: room.wallHeight, leftWidth: room.leftWidth, rightWidth: room.rightWidth }, cam: r.camera, sig } : null;
+  }
+
+  private wallTextures(rs: RoomScene): WallTextures {
+    if (this.tex?.sig !== rs.sig) {
+      this.disposeTextures();
+      this.tex = { sig: rs.sig, t: this.photo ? makeWallTextures(this.photo.canvas, rs.cam, rs.room) : { left: null, right: null } };
+    }
+    return this.tex.t;
+  }
+
+  private disposeTextures(): void {
+    this.tex?.t.left?.dispose(); this.tex?.t.right?.dispose(); this.tex = null;
   }
 
   private clearEnv(): void {
@@ -212,11 +293,17 @@ export class Viewport {
   }
 
   private buildEnv(project: Project, frameMode: boolean): void {
-    const sig = frameMode ? 'frame' : JSON.stringify([project.wall]);
+    const rs = frameMode ? null : this.rs;
+    const sig = frameMode ? 'frame' : rs ? JSON.stringify(['room', rs.sig, this.photoView()]) : JSON.stringify([project.wall]);
     if (sig === this.envSig) return;
     this.envSig = sig;
     this.clearEnv();
-    if (frameMode) {
+    if (!rs) this.disposeTextures();
+    if (rs) {
+      this.scene.background = this.photoView() && this.photo ? srgbTexture(this.photo.canvas) : new THREE.Color(0xdadde2);
+      this.env.add(buildRoomEnv(rs.room, this.wallTextures(rs), this.photoView()));
+      aimRoomLight(this.light, rs.room);
+    } else if (frameMode) {
       this.scene.background = backdrop();
       this.light.position.set(-30, 40, 50);
       this.light.target.position.set(0, 0, 0);
@@ -254,17 +341,29 @@ export class Viewport {
     this.outline.geometry = new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(-hw, -hh, 0), new THREE.Vector3(hw, -hh, 0), new THREE.Vector3(hw, hh, 0), new THREE.Vector3(-hw, hh, 0),
     ]);
-    this.outline.position.copy(e.group.position).setZ(e.spec.moulding.depth + 0.05);
+    this.outline.quaternion.copy(e.group.quaternion);
+    this.outline.position.copy(e.group.position).add(new THREE.Vector3(0, 0, e.spec.moulding.depth + 0.05).applyQuaternion(e.group.quaternion));
     this.outline.visible = true;
   }
 
-  private resize(): void {
-    const w = Math.max(this.container.clientWidth, 1), h = Math.max(this.container.clientHeight, 1);
-    this.renderer.setSize(w, h);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+  private resize(refit = true): void {
+    const cw = Math.max(this.container.clientWidth, 1), ch = Math.max(this.container.clientHeight, 1);
+    let w = cw, h = ch;
+    const el = this.renderer.domElement;
+    if (this.rs && this.photoView()) {
+      // letterbox: the largest rectangle with the photo's aspect, centered in the stage
+      const a = this.rs.cam.imageWidth / this.rs.cam.imageHeight;
+      if (cw / ch > a) w = Math.max(Math.round(ch * a), 1); else h = Math.max(Math.round(cw / a), 1);
+      el.style.marginLeft = `${Math.floor((cw - w) / 2)}px`; el.style.marginTop = `${Math.floor((ch - h) / 2)}px`;
+      this.renderer.setSize(w, h);
+      this.setLens(this.camera.fov, a);
+    } else {
+      el.style.marginLeft = el.style.marginTop = '';
+      this.renderer.setSize(w, h);
+      this.setLens(this.camera.fov, w / h);
+    }
     // the fit distance depends on the aspect, so a fixed view re-fits when the stage changes size
-    if (this.view !== 'orbit' && !this.drag) this.setView(this.view, true);
+    if (refit && this.view !== 'orbit' && !this.drag) this.setView(this.view, true);
   }
 
   private tick = (): void => {
@@ -293,9 +392,11 @@ export class Viewport {
       if (this.raycaster.intersectObject(e.group, true).length === 0) continue;
       this.onSelect(id);
       if (this.project.mode !== 'frame') {
-        const hit = this.raycaster.ray.intersectPlane(this.plane, new THREE.Vector3());
+        // room walls: right is z = 0, left is x = 0
+        const plane = this.rs && roomWallOf(e.spec) === 'left' ? new THREE.Plane(new THREE.Vector3(1, 0, 0), 0) : this.plane;
+        const hit = this.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
         if (hit) {
-          this.drag = { id, offset: e.group.position.clone().sub(hit) };
+          this.drag = { id, offset: e.group.position.clone().sub(hit), plane };
           this.controls.enabled = false;
         }
       }
@@ -308,9 +409,14 @@ export class Viewport {
     const e = this.entries.get(this.drag.id);
     if (!e) return;
     this.pointerRay(ev);
-    const hit = this.raycaster.ray.intersectPlane(this.plane, new THREE.Vector3());
+    const hit = this.raycaster.ray.intersectPlane(this.drag.plane, new THREE.Vector3());
     if (!hit) return;
     const w = hit.add(this.drag.offset);
+    if (this.rs) {
+      const { room } = this.rs, rw = roomWallOf(e.spec);
+      this.onMove(this.drag.id, clampPlacement(worldToWall(rw, [w.x, w.y, w.z], room), e.dims.outer, wallSize(rw, room)));
+      return;
+    }
     const wall = this.project.wall;
     this.onMove(this.drag.id, clampPlacement({ x: w.x + wall.width / 2, y: w.y }, e.dims.outer, wall));
   };

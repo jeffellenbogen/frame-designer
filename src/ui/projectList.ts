@@ -1,6 +1,7 @@
 import type { Project, ProjectMode } from '../model/types';
 import { defaultProject } from '../model/defaults';
-import { createStore, exportProject, importProject } from '../model/store';
+import { createStore, exportProject, readProjectFile } from '../model/store';
+import { prunePhotos, type PhotoStore } from '../model/photoStore';
 import { computeFrame } from '../calc/frameGeometry';
 import { button, el } from './fields';
 
@@ -17,11 +18,13 @@ export interface ProjectsDeps {
   flush: () => void;
   /** The open project was deleted: drop pending edits and open another one. */
   currentDeleted: () => void;
+  photos: PhotoStore;
 }
 
 const LAST_KEY = 'fd:last';
 export const NEW_NAME = 'Untitled frame';
 
+const NO_PHOTO_NOTICE = "Imported — the room photo wasn't in the file; choose it again.";
 const MODE_LABEL: Record<ProjectMode, string> = { wall: 'Plain wall', frame: 'Frame only', room: 'Room photo' };
 
 const finite = (...xs: unknown[]) => xs.every(x => typeof x === 'number' && Number.isFinite(x));
@@ -81,10 +84,68 @@ export function safeFilename(name: string): string {
   return name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-') || 'frame-project';
 }
 
-export function exportProjectFile(p: Project): void {
-  const url = URL.createObjectURL(new Blob([exportProject(p)], { type: 'application/json' }));
+const blobToDataUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result as string);
+  r.onerror = () => reject(r.error);
+  r.readAsDataURL(blob);
+});
+
+function dataUrlToBlob(url: string): Blob {
+  const comma = url.indexOf(',');
+  const head = url.slice(5, comma), body = url.slice(comma + 1);
+  const type = head.split(';')[0];
+  if (!head.endsWith(';base64')) return new Blob([decodeURIComponent(body)], { type });
+  const bin = atob(body);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+/** The project's room photo as data URLs keyed by its photo key; empty when there is none to embed. */
+export async function embeddedPhotos(p: Project, photos: PhotoStore): Promise<Record<string, string>> {
+  const key = p.room?.photo.key;
+  const blob = key ? await photos.get(key) : null;
+  return key && blob ? { [key]: await blobToDataUrl(blob) } : {};
+}
+
+/** Photo keys used by the saved projects. */
+export function referencedPhotoKeys(store: Store): Set<string> {
+  const keys = new Set<string>();
+  for (const s of store.list()) {
+    const key = store.load(s.id)?.room?.photo.key;
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+/** Drops stored photos no saved project (or `keep`) uses. Best-effort: errors are ignored. */
+export function prunePhotosFor(store: Store, photos: PhotoStore, keep?: string): void {
+  void (async () => {
+    const used = referencedPhotoKeys(store);
+    if (keep) used.add(keep);
+    await prunePhotos(photos, used);
+  })().catch(() => { /* ignore */ });
+}
+
+export async function exportProjectFile(p: Project, photos: PhotoStore): Promise<void> {
+  const url = URL.createObjectURL(new Blob([exportProject(p, await embeddedPhotos(p, photos))], { type: 'application/json' }));
   downloadFile(`${safeFilename(p.name)}.json`, url);
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Reads a project file, storing its room photo under a new key; a room whose photo is missing is dropped. */
+export async function importProjectWithPhotos(json: string, photos: PhotoStore): Promise<{ project: Project; notice: string | null }> {
+  const { project, photos: files } = readProjectFile(json);
+  if (!project.room) return { project, notice: null };
+  let blob: Blob | null = null;
+  try {
+    const url = files[project.room.photo.key];
+    if (url) blob = dataUrlToBlob(url);
+  } catch { /* unreadable data: treated as missing */ }
+  if (!blob) return { project: { ...project, room: null }, notice: NO_PHOTO_NOTICE };
+  project.room.photo.key = await photos.put(blob);
+  return { project, notice: null };
 }
 
 /** Modal list of saved projects: open, new, duplicate, delete, import, export. */
@@ -137,6 +198,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
           if (!confirm(`Delete “${s.name}”? This can't be undone.`)) return;
           store.remove(s.id);
           if (isCurrent) deps.currentDeleted();
+          prunePhotosFor(store, deps.photos);
           say(`Deleted “${s.name}”.`);
           draw();
         }, 'btn btn-small btn-quiet btn-danger'),
@@ -152,6 +214,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     el('span', 'new-choice-label', 'Start with:'),
     button('Plain wall', () => { deps.create('wall'); close(); }, 'btn btn-small'),
     button('Frame only', () => { deps.create('frame'); close(); }, 'btn btn-small'),
+    button('Room photo', () => { deps.create('room'); close(); }, 'btn btn-small'),
   );
 
   const fileInput = el('input');
@@ -163,17 +226,19 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     fileInput.value = '';
     if (!file) return;
     try {
-      const p = importProject(await file.text());
-      if (!isUsableProject(p)) { say("That file isn't a valid frame project.", true); return; }
-      const r = store.save(p);
-      if (!r.ok) {
-        say(r.reason === 'quota'
-          ? "Couldn't import: browser storage is full. Delete or export other projects first."
+      const { project: p, notice } = await importProjectWithPhotos(await file.text(), deps.photos);
+      const r = isUsableProject(p) ? store.save(p) : null;
+      if (!r?.ok) {
+        prunePhotosFor(store, deps.photos); // the photo just stored belongs to nothing
+        say(!r ? "That file isn't a valid frame project."
+          : r.reason === 'quota' ? "Couldn't import: browser storage is full. Delete or export other projects first."
           : "Couldn't save the imported project.", true);
         return;
       }
       deps.open(p);
-      close();
+      if (!notice) { close(); return; }
+      say(notice); // stays open so the notice is seen; the imported project is open behind
+      draw();
     } catch (e) {
       say(e instanceof Error ? e.message : "Couldn't import that file.", true);
     }
@@ -185,7 +250,9 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
   toolbar.append(
     button('New project', () => { newChoice.hidden = !newChoice.hidden; }, 'btn btn-primary'),
     button('Import file…', () => fileInput.click()),
-    button('Export current project', () => exportProjectFile(deps.current())),
+    button('Export current project', () => {
+      exportProjectFile(deps.current(), deps.photos).catch(() => say("Couldn't export the project.", true));
+    }),
     fileInput,
   );
   dialog.append(head, toolbar, newChoice, message, list);
