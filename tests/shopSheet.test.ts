@@ -72,11 +72,68 @@ describe('shop sheet', () => {
     expect(rows(sheet2)).toContain('Maple #1');
   });
 
+  it('lists the planned sticks in section 2 when the boards place them', () => {
+    const { project, frame, dims, cut, lumber } = setup();
+    const sheet = renderShopSheet(project, frame, dims, cut, lumber);
+    const s2 = [...sheet.querySelectorAll('section')].find((x) => x.querySelector('h2')?.textContent === '2 Milled stick')!;
+    expect(s2.textContent).toContain('The frame needs one 105 17/32" stick for continuous grain; your boards split it as below.');
+    const rows = [...s2.querySelectorAll('tbody tr')].map((r) => [...r.children].map((c) => c.textContent));
+    expect(rows).toHaveLength(2);
+    expect(rows[0][rows[0].length - 1]).toBe('Top, Right, Bottom');
+    expect(rows[0].join(' ')).toContain('77 19/32"');
+    expect(rows[1][rows[1].length - 1]).toBe('Left');
+    expect(rows[1].join(' ')).toContain('29 3/4"');
+    // the ideal 105 17/32" stick is only a note, never a table row
+    expect(rows.some((r) => r.join(' ').includes('105 17/32"'))).toBe(false);
+  });
+
+  it('lists the ideal stick in section 2 when no boards are entered', () => {
+    const { project, frame, dims, cut, lumber } = setup(false);
+    const sheet = renderShopSheet(project, frame, dims, cut, lumber);
+    const s2 = [...sheet.querySelectorAll('section')].find((x) => x.querySelector('h2')?.textContent === '2 Milled stick')!;
+    const rows = [...s2.querySelectorAll('tbody tr')].map((r) => [...r.children].map((c) => c.textContent));
+    expect(rows).toHaveLength(1);
+    expect(rows[0][0]).toBe('Stick 1');
+    expect(rows[0][1]).toContain('105 17/32"');
+    expect(rows[0][2]).toBe('Top, Right, Bottom, Left');
+    expect(s2.textContent).not.toContain('your boards split it');
+  });
+
   it('draws four labeled pieces per stick set', () => {
-    const { project, cut, lumber } = setup();
-    const svg = boardDiagramSvg(project.boards[0], 0, lumber, project.allowances, cut);
+    const { project, lumber } = setup();
+    const svg = boardDiagramSvg(project.boards[0], 0, lumber);
     expect(svg.match(/data-piece=/g)).toHaveLength(4);
-    expect(boardDiagramSvg(project.boards[0], 0, lumber, project.allowances).match(/data-piece=/g)).toHaveLength(4);
+  });
+
+  it('draws the diagram schematically from the planned piece positions', () => {
+    const { project, lumber } = setup();
+    const holder = document.createElement('div');
+    holder.innerHTML = boardDiagramSvg(project.boards[0], 0, lumber);
+    const svg = holder.querySelector('svg')!;
+    // one row per used strip, each at least 28 units tall, plus a hatched unused-width row
+    const rows = [...svg.querySelectorAll<SVGRectElement>('rect.strip')];
+    expect(rows.map((r) => r.dataset.strip)).toEqual(['0', '1']);
+    rows.forEach((r) => expect(Number(r.getAttribute('height'))).toBeGreaterThanOrEqual(28));
+    const unused = svg.querySelector('.unused-width')!;
+    expect(unused).not.toBeNull();
+    expect(holder.textContent).toContain('Unused width 2 1/4"');
+    // pieces sit where the plan puts them: the top starts 4" into a 96" board drawn 700 units long
+    const pts = (name: string) => svg.querySelector(`polygon[data-piece="${name}"]`)!.getAttribute('points')!
+      .split(' ').map((p) => p.split(',').map(Number));
+    const top = pts('top');
+    expect(Math.min(...top.map((p) => p[0]))).toBeCloseTo((4 * 700) / 96, 1);
+    expect(Math.max(...top.map((p) => p[0]))).toBeCloseTo((27.75 * 700) / 96, 1);
+    // every piece has its short edge on the same side (the bottom of its row): no alternating
+    for (const name of ['top', 'right', 'bottom', 'left']) {
+      const [a, b, c, d] = pts(name);
+      expect(a[1]).toBeLessThan(d[1]);
+      expect(b[0] - a[0]).toBeGreaterThan(c[0] - d[0]);
+    }
+    // labels name the piece and its long point, at a printable size
+    expect(holder.textContent).toContain('Top');
+    expect(holder.textContent).toContain('23 3/4"');
+    expect(holder.textContent).toContain('27 3/4"');
+    for (const t of svg.querySelectorAll('text')) expect(Number(t.getAttribute('font-size'))).toBeGreaterThanOrEqual(14);
   });
 });
 
