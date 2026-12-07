@@ -1,12 +1,14 @@
 import type { FrameDims, FrameSpec, Project, ProjectMode } from '../model/types';
 import { defaultFrame } from '../model/defaults';
 import { createStore } from '../model/store';
+import { createPhotoStore } from '../model/photoStore';
 import { computeFrame } from '../calc/frameGeometry';
-import { clampPlacement } from '../scene/placement';
+import { clampPlacement, wallSizeFor } from '../scene/placement';
 import { Viewport, type ViewName } from '../scene/viewport';
 import { Closeup, type CloseupView } from '../scene/closeup';
 import { APP_VERSION } from '../version';
 import { formatSize } from '../units';
+import { createRoomController, stageHintText, viewChoices } from './roomPanel';
 import { button, el, inchField, section, swatchField } from './fields';
 import { renderFrameForm, type FrameForm } from './frameForm';
 import { openShopSheetView } from './shopSheet';
@@ -48,6 +50,7 @@ function segmented<T extends string>(items: { label: string; value: T; disabled?
 
 export function mountApp(root: HTMLElement): void {
   const store = createStore(localStorage);
+  const photos = createPhotoStore();
   let project = initialProject(store);
   let dims = new Map<string, FrameDims>();
   let form: FrameForm | null = null;
@@ -82,7 +85,7 @@ export function mountApp(root: HTMLElement): void {
   const modes = segmented<ProjectMode>([
     { label: 'Frame only', value: 'frame' },
     { label: 'Plain wall', value: 'wall' },
-    { label: 'Room photo', value: 'room', disabled: 'Coming in a later version' },
+    { label: 'Room photo', value: 'room' },
   ], m => {
     if (m === project.mode) return;
     project.mode = m;
@@ -96,6 +99,7 @@ export function mountApp(root: HTMLElement): void {
       open: p => openProject(p),
       create: mode => { const p = newProject(mode); openProject(p); flushSave(); },
       flush: flushSave,
+      photos,
       currentDeleted: () => {
         clearTimeout(saveTimer);
         saveTimer = undefined;
@@ -112,16 +116,14 @@ export function mountApp(root: HTMLElement): void {
 
   // stage
   const viewportHost = el('div', 'viewport');
-  const views = segmented<ViewName>([
-    { label: 'Front', value: 'front' },
-    { label: 'Angle', value: 'angle' },
-    { label: 'Orbit', value: 'orbit' },
-  ], v => { viewport.setView(v); views.set(v); });
-  views.el.classList.add('stage-views');
-  views.set('front');
+  let views = segmented<ViewName>([], () => {});
+  let viewsKey = '';
   const stageHint = el('div', 'stage-hint');
   stage.append(viewportHost, views.el, stageHint);
   const viewport = new Viewport(viewportHost);
+  const room = createRoomController({
+    project: () => project, photos, store, viewport, error: showBanner, changed: () => { recompute(); refresh(); flushSave(); },
+  });
 
   // right panel
   const closeupHost = el('div', 'closeup');
@@ -171,7 +173,7 @@ export function mountApp(root: HTMLElement): void {
     dims = new Map(project.frames.map(f => [f.id, computeFrame(f)]));
     for (const f of project.frames) {
       const d = dims.get(f.id);
-      if (d) f.placement = { ...f.placement, ...clampPlacement(f.placement, d.outer, project.wall) };
+      if (d) f.placement = { ...f.placement, ...clampPlacement(f.placement, d.outer, wallSizeFor(project, f)) };
     }
   }
 
@@ -191,9 +193,22 @@ export function mountApp(root: HTMLElement): void {
       if (name && fr) name.textContent = fr.name || 'Untitled';
       if (size && fd) size.textContent = formatSize(fd.outer);
     });
-    stageHint.textContent = project.mode === 'frame'
-      ? 'Frame only · true scale'
-      : `Wall ${formatSize(project.wall)} · drag a frame to move it`;
+    stageHint.textContent = stageHintText(project);
+    syncViews();
+    room.sync();
+  }
+
+  /** View buttons follow the mode; a new set starts on its default view. */
+  function syncViews(): void {
+    const c = viewChoices(project);
+    if (c.key === viewsKey) return;
+    viewsKey = c.key;
+    const next = segmented<ViewName>(c.items, v => { viewport.setView(v); next.set(v); });
+    next.el.classList.add('stage-views');
+    views.el.replaceWith(next.el);
+    views = next;
+    viewport.setView(c.initial, true);
+    next.set(c.initial);
   }
 
   function openShopSheet(): void {
@@ -284,7 +299,8 @@ export function mountApp(root: HTMLElement): void {
     let n = project.frames.length + 1;
     while (names.has(`Frame ${n}`)) n++;
     f.name = `Frame ${n}`;
-    f.placement = { ...f.placement, ...clampPlacement({ x: project.wall.width / 2, y: 57 }, computeFrame(f).outer, project.wall) };
+    const wall = wallSizeFor(project, f);
+    f.placement = { ...f.placement, ...clampPlacement({ x: wall.width / 2, y: 57 }, computeFrame(f).outer, wall) };
     project.frames.push(f);
     project.selectedFrameId = f.id;
     structuralChange();
@@ -319,7 +335,7 @@ export function mountApp(root: HTMLElement): void {
     } else {
       left.append(el('p', 'empty empty-panel', 'No frames yet. Add one to start designing.'));
     }
-    if (project.mode !== 'frame') left.append(wallSection());
+    if (project.mode !== 'frame') left.append(project.mode === 'room' ? room.panel() : wallSection());
   }
 
   /** Full rebuild after opening a project or switching modes. */

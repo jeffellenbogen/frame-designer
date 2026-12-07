@@ -283,6 +283,14 @@ body {
 .art-status:empty { display: none; }
 .art-status.error { color: var(--error); }
 
+/* room */
+.room-thumb { border-radius: 6px; overflow: hidden; background: #f1ede7; border: 1px solid var(--line); min-height: 48px; }
+.room-thumb canvas { display: block; width: 100%; height: auto; }
+.room-walls { margin: 0; font: 12.5px var(--mono); color: var(--muted); }
+.room-status { margin: 0; font-size: 13px; font-weight: 500; color: var(--warn); }
+.room-status.ok { color: var(--ok); }
+.room-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
 /* ---------- right panel ---------- */
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px; }
 .card-title {
