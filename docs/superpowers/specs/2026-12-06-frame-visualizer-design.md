@@ -152,22 +152,28 @@ last → assemble.
        wraps the frame
      - if not, how they split across strips and boards, preferring to keep
        pieces in sequence
-   - **Diagram:** each board with its strips and pieces laid out.
+   - **Diagram:** each board with its strips and pieces laid out: length to
+     scale, one fixed-height row per strip, unused width hatched.
    - **Verdict:** enough or not enough. If not, what's short.
    - **Totals:** board feet used, and what's left over (width and length) for
      the next project.
 2. **Milled stick**
    - Final face width × depth × length.
-   - The four pieces are cut in sequence from one stick, alternating miter
-     direction so the grain wraps the frame. An option splits it into two
-     sticks.
-   - Stick length = Σ long-point lengths − 3 × face width + miter kerf losses
-     + end trim. Defaults: kerf 1/8", end trim 1" per end.
+   - The four pieces are cut in sequence from one stick so the grain wraps
+     the frame. An option splits it into two sticks. When the boards can't
+     hold the ideal stick, this section lists the sticks as the board plan
+     places them and notes the ideal continuous stick.
+   - The rabbet is cut before the miters, so every piece keeps its short
+     (inner) edge on the stick's rabbet side. Pieces cannot nest as
+     alternating trapezoids.
+   - Stick length = Σ long-point lengths + (pieces − 1) × kerf × √2
+     + 2 × end trim. Defaults: kerf 1/8", end trim 1" per end.
 3. **Rabbet: two table-saw cuts.** Waste falls on the side away from the fence.
-   - Cut 1, face down, outer edge on the fence: blade height = rabbet depth;
-     fence to far side of blade = face width − rabbet width.
+   - Cut 1, back face down (front up), outer edge on the fence: blade
+     height = rabbet depth; fence to near side of blade = face width − rabbet
+     width.
    - Cut 2, on the inner edge, front face on the fence: blade height = rabbet
-     width; fence to far side of blade = depth − rabbet depth.
+     width; fence to near side of blade = depth − rabbet depth.
    - Note on the sheet: "verify on a test piece."
 4. **Miters**
    - For each piece (top, bottom, left, right), lengths measured at the long

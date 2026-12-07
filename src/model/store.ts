@@ -1,0 +1,133 @@
+import type { Board, Project, ProjectMode, ShopAllowances } from './types';
+import { defaultAllowances } from './defaults';
+import { APP_VERSION } from '../version';
+
+export type SaveResult = { ok: true } | { ok: false; reason: 'quota' | 'unknown' };
+export interface ProjectSummary { id: string; name: string; mode: ProjectMode; updatedAt: string }
+
+const INDEX_KEY = 'fd:index';
+const projectKey = (id: string) => 'fd:project:' + id;
+const MODES: ProjectMode[] = ['room', 'wall', 'frame'];
+
+function isQuota(e: unknown): boolean {
+  return e instanceof DOMException && (e.name === 'QuotaExceededError' || e.code === 22);
+}
+
+export function createStore(storage: Storage) {
+  function readIndex(): ProjectSummary[] {
+    try {
+      const v = JSON.parse(storage.getItem(INDEX_KEY) ?? '[]');
+      return Array.isArray(v) ? v : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function load(id: string): Project | null {
+    const raw = storage.getItem(projectKey(id));
+    if (raw === null) return null;
+    try {
+      const p: unknown = JSON.parse(raw);
+      return typeof p === 'object' && p !== null ? withShopDefaults(p as Project) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function save(p: Project): SaveResult {
+    p.updatedAt = new Date().toISOString();
+    try {
+      // Project first: a failed write leaves the old copy and index intact.
+      storage.setItem(projectKey(p.id), JSON.stringify(p));
+      const summary: ProjectSummary = { id: p.id, name: p.name, mode: p.mode, updatedAt: p.updatedAt };
+      const index = [summary, ...readIndex().filter((s) => s.id !== p.id)];
+      storage.setItem(INDEX_KEY, JSON.stringify(index));
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, reason: isQuota(e) ? 'quota' : 'unknown' };
+    }
+  }
+
+  function remove(id: string): void {
+    storage.removeItem(projectKey(id));
+    storage.setItem(INDEX_KEY, JSON.stringify(readIndex().filter((s) => s.id !== id)));
+  }
+
+  function duplicate(id: string): Project {
+    const src = load(id);
+    if (!src) throw new Error('Project not found');
+    const copy: Project = { ...structuredClone(src), id: crypto.randomUUID(), name: src.name + ' (copy)' };
+    const now = new Date().toISOString();
+    copy.createdAt = now;
+    const r = save(copy);
+    if (!r.ok) {
+      throw new Error(
+        r.reason === 'quota'
+          ? "Couldn't duplicate: browser storage is full. Export the project to keep a copy."
+          : "Couldn't duplicate the project.",
+      );
+    }
+    return copy;
+  }
+
+  return { list: readIndex, load, save, remove, duplicate };
+}
+
+const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const BOARD_NUMBERS = ['roughThickness', 'width', 'length', 'count'] as const;
+
+/**
+ * Fills shop fields an older or hand-edited project may lack: missing or invalid allowances,
+ * sticks and orientation get their defaults, and board entries without numeric sizes are dropped.
+ */
+export function withShopDefaults(p: Project): Project {
+  const raw = p as unknown as Record<string, unknown>;
+  const boards: Board[] = (Array.isArray(raw.boards) ? raw.boards : []).filter(
+    (b): b is Board => typeof b === 'object' && b !== null && BOARD_NUMBERS.every((k) => num((b as Record<string, unknown>)[k])),
+  ).map((b) => ({
+    ...b,
+    id: typeof b.id === 'string' ? b.id : crypto.randomUUID(),
+    label: typeof b.label === 'string' ? b.label : 'Board',
+    nominal: typeof b.nominal === 'string' ? b.nominal : 'custom',
+  }));
+  const def = defaultAllowances();
+  const given = typeof raw.allowances === 'object' && raw.allowances !== null ? raw.allowances as Record<string, unknown> : {};
+  const allowances = Object.fromEntries(
+    (Object.keys(def) as (keyof ShopAllowances)[]).map((k) => [k, num(given[k]) ? given[k] : def[k]]),
+  ) as unknown as ShopAllowances;
+  return {
+    ...p,
+    boards,
+    allowances,
+    sticks: raw.sticks === 2 ? 2 : 1,
+    orientation: raw.orientation === 'face' || raw.orientation === 'edge' ? raw.orientation : 'auto',
+  };
+}
+
+export function exportProject(p: Project): string {
+  return JSON.stringify({ app: 'frame-designer', appVersion: APP_VERSION, project: p }, null, 2);
+}
+
+export function importProject(json: string): Project {
+  let data: unknown;
+  try {
+    data = JSON.parse(json);
+  } catch {
+    throw new Error('This is not a valid project file (could not read it as JSON).');
+  }
+  const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isObj(data)) throw new Error('This is not a valid project file.');
+  const candidate = 'project' in data ? data.project : data;
+  if (!isObj(candidate)) throw new Error('This is not a valid project file.');
+  if (candidate.schemaVersion !== 1) {
+    throw new Error('Unsupported project file version (not a valid project for this app version).');
+  }
+  if (
+    !Array.isArray(candidate.frames) ||
+    !isObj(candidate.wall) ||
+    !MODES.includes(candidate.mode as ProjectMode)
+  ) {
+    throw new Error('This is not a valid project file (missing frames, wall, or mode).');
+  }
+  return withShopDefaults({ ...(candidate as unknown as Project), id: crypto.randomUUID() });
+}
