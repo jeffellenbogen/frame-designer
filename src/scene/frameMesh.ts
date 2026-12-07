@@ -143,6 +143,17 @@ function buildArt(spec: FrameSpec, pw: number, ph: number, zCenter: number): THR
   return m;
 }
 
+/**
+ * Forward z offset per layer [glass, mat, art, backing]: the backing stays put and each present
+ * layer in front of it steps forward by one more `step`. Absent layers get 0 and leave no gap.
+ */
+export function explodeOffsets(present: boolean[], step: number): number[] {
+  const offsets: number[] = [];
+  let n = 0;
+  for (let i = present.length - 1; i >= 0; i--) { offsets[i] = present[i] ? n * step : 0; if (present[i]) n++; }
+  return offsets;
+}
+
 export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explode?: number } = {}): THREE.Group {
   const group = new THREE.Group();
   const F = spec.moulding.faceWidth, D = spec.moulding.depth;
@@ -173,10 +184,7 @@ export function buildFrameGroup(spec: FrameSpec, dims: FrameDims, opts: { explod
   const ph = Math.min(dims.package.height, Math.max(H - 2 * drawnRim, 0));
   const e = opts.explode ?? 0;
   const present = [dims.layers.glass !== null && spec.glass.enabled, dims.matWindow !== null && dims.matWindowOffset !== null && spec.mat.enabled, true, true];
-  // backing stays put; each present layer in front of it steps forward by one more e
-  const offsets: number[] = [];
-  let step = 0;
-  for (let i = 3; i >= 0; i--) { offsets[i] = present[i] ? step * e : 0; if (present[i]) step++; }
+  const offsets = explodeOffsets(present, e);
 
   let z = rd;
   if (present[0]) {

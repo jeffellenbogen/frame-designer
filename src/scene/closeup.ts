@@ -4,7 +4,23 @@ import { buildFrameGroup, disposeFrameGroup } from './frameMesh';
 
 export type CloseupView = 'front' | 'corner' | 'section' | 'exploded';
 
-const EXPLODE = 0.75;
+const LABEL_NAMES: [string, string][] = [['glass', 'Glass'], ['mat', 'Mat'], ['art', 'Artwork'], ['backing', 'Backing']];
+
+/**
+ * Exploded-view gap between adjacent layers, in inches: the stack spreads over about a quarter
+ * of the frame's larger outer dimension, with at least 1" between layers.
+ */
+export function explodeStep(dims: FrameDims, presentCount: number): number {
+  const n = Math.max(presentCount, 1);
+  return Math.max(1, (0.25 * Math.max(dims.outer.width, dims.outer.height)) / n);
+}
+
+/** Layers present in the build (names match the meshes buildFrameGroup creates). */
+function presentLayerCount(spec: FrameSpec, dims: FrameDims): number {
+  const glass = dims.layers.glass !== null && spec.glass.enabled;
+  const mat = dims.matWindow !== null && dims.matWindowOffset !== null && spec.mat.enabled;
+  return 2 + (glass ? 1 : 0) + (mat ? 1 : 0);
+}
 /** Keeps x <= 0: the section cut runs through the frame's vertical center line. */
 const SECTION_PLANE = new THREE.Plane(new THREE.Vector3(-1, 0, 0), 0);
 const CAP_COLORS: Record<string, string> = { glass: '#bcd3d6', backing: '#8a6f4e' };
@@ -83,6 +99,9 @@ export class Closeup {
   private spec: FrameSpec | null = null;
   private dims: FrameDims | null = null;
   private ro: ResizeObserver;
+  private labels: { el: HTMLElement; anchor: THREE.Vector3 }[] = [];
+  private labelLayer: HTMLElement | null = null;
+  private stackDepth = 0;
 
   constructor(private container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true });
@@ -99,7 +118,7 @@ export class Closeup {
     this.ro.observe(container);
     this.resize();
     // continuous loop so late-loading art textures appear without extra wiring
-    this.renderer.setAnimationLoop(() => this.renderer.render(this.scene, this.camera));
+    this.renderer.setAnimationLoop(() => { this.renderer.render(this.scene, this.camera); this.positionLabels(); });
   }
 
   show(spec: FrameSpec, dims: FrameDims): void {
@@ -123,6 +142,7 @@ export class Closeup {
     this.renderer.setAnimationLoop(null);
     this.ro.disconnect();
     this.removeGroup();
+    this.removeLabels();
     if (this.scene.background instanceof THREE.Texture) this.scene.background.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
@@ -133,6 +153,49 @@ export class Closeup {
     this.scene.remove(this.group);
     disposeFrameGroup(this.group);
     this.group = null;
+    this.removeLabels();
+  }
+
+  private removeLabels(): void {
+    this.labelLayer?.remove();
+    this.labelLayer = null;
+    this.labels = [];
+  }
+
+  /** One HTML label per present layer, anchored to the layer's right edge; staggered in y so they don't collide. */
+  private buildLabels(group: THREE.Group): void {
+    const layer = document.createElement('div');
+    layer.className = 'closeup-labels';
+    layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;overflow:hidden;';
+    const items: [string, string][] = [...LABEL_NAMES.filter(([n]) => group.getObjectByName(n)), ['bar-right', 'Frame']];
+    items.forEach(([name, text], i) => {
+      const box = new THREE.Box3().setFromObject(group.getObjectByName(name)!);
+      const c = box.getCenter(new THREE.Vector3());
+      const h = box.getSize(new THREE.Vector3()).y;
+      // glass first (top) ... frame last (lower), at right edge of the layer
+      const y = name === 'bar-right' ? 0 : h * (0.4 - 0.2 * i);
+      const el = document.createElement('div');
+      el.textContent = text;
+      el.style.cssText = 'position:absolute;left:0;top:0;white-space:nowrap;font:600 12px system-ui,sans-serif;color:#2b2620;'
+        + 'background:rgba(255,255,255,0.85);padding:1px 6px;border-radius:3px;border:1px solid rgba(0,0,0,0.2);visibility:hidden;';
+      layer.appendChild(el);
+      this.labels.push({ el, anchor: new THREE.Vector3(box.max.x, y, c.z) });
+    });
+    if (getComputedStyle(this.container).position === 'static') this.container.style.position = 'relative';
+    this.container.appendChild(layer);
+    this.labelLayer = layer;
+  }
+
+  private positionLabels(): void {
+    if (!this.labels.length) return;
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    const v = new THREE.Vector3();
+    for (const { el, anchor } of this.labels) {
+      v.copy(anchor).project(this.camera);
+      const x = (v.x * 0.5 + 0.5) * w + 8, y = (-v.y * 0.5 + 0.5) * h;
+      el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translateY(-50%)`;
+      el.style.visibility = v.z < 1 ? 'visible' : 'hidden';
+    }
   }
 
   private rebuild(): void {
@@ -142,10 +205,14 @@ export class Closeup {
     this.sig = sig;
     this.removeGroup();
     if (!spec || !dims) return;
-    const group = buildFrameGroup(spec, dims, { explode: view === 'exploded' ? EXPLODE : 0 });
+    const step = view === 'exploded' ? explodeStep(dims, presentLayerCount(spec, dims)) : 0;
+    const group = buildFrameGroup(spec, dims, { explode: step });
+    // stack depth for the camera: from the moulding's back to the front-most layer's front face
+    this.stackDepth = Math.max(new THREE.Box3().setFromObject(group).max.z, spec.moulding.depth);
     if (view === 'section') applySection(group, Math.max(dims.outer.width, dims.outer.height, spec.moulding.depth) * 2);
     this.group = group;
     this.scene.add(group);
+    if (view === 'exploded') this.buildLabels(group);
     this.frameCamera(spec, dims);
   }
 
@@ -165,8 +232,16 @@ export class Closeup {
         yaw = 78; pitch = 10; fitW = fitH = Math.max(F * 2.4, D * 3);
         break;
       case 'exploded':
-        target = new THREE.Vector3(0, 0, D);
-        yaw = 40; pitch = 18; fitW = fitH = Math.max(W, H) * 1.1;
+        // whole stack, moulding back (z = 0) to the front-most layer; side-on so the gaps read
+        yaw = 60; pitch = 18;
+        {
+          const Z = Math.max(this.stackDepth, D);
+          const ry = (yaw * Math.PI) / 180, rp = (pitch * Math.PI) / 180;
+          target = new THREE.Vector3(0, 0, Z / 2);
+          // projected extent of the W x H x Z box, with room on the right for the labels
+          fitW = (W * Math.cos(ry) + Z * Math.sin(ry)) * 1.3;
+          fitH = (H * Math.cos(rp) + (W * Math.sin(ry) + Z * Math.cos(ry)) * Math.sin(rp)) * 1.15;
+        }
         break;
       default:
         target = new THREE.Vector3(0, 0, D / 2);

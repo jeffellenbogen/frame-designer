@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import * as THREE from 'three';
 import { vi } from 'vitest';
-import { buildMiteredBar, mouldingProfile, buildFrameGroup, disposeFrameGroup, getArtTexture } from '../src/scene/frameMesh';
+import { buildMiteredBar, mouldingProfile, buildFrameGroup, explodeOffsets, disposeFrameGroup, getArtTexture } from '../src/scene/frameMesh';
 import { defaultFrame } from '../src/model/defaults';
 import { computeFrame } from '../src/calc/frameGeometry';
 
@@ -149,5 +149,25 @@ describe('texture cache and disposal', () => {
     disposeFrameGroup(g);
     expect(geoSpy).toHaveBeenCalled();
     expect(texSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('explodeOffsets', () => {
+  it('steps each present layer forward from the backing', () => {
+    expect(explodeOffsets([true, true, true, true], 2)).toEqual([6, 4, 2, 0]);
+  });
+  it('leaves no gap for absent glass and mat', () => {
+    expect(explodeOffsets([false, false, true, true], 2)).toEqual([0, 0, 2, 0]);
+    expect(explodeOffsets([true, false, true, true], 2)).toEqual([4, 0, 2, 0]);
+  });
+  it('builds adjacent layers exactly one step apart with glass and mat off', () => {
+    const spec = defaultFrame();
+    spec.glass.enabled = false; spec.mat.enabled = false;
+    const dims = computeFrame(spec);
+    const flat = buildFrameGroup(spec, dims), g = buildFrameGroup(spec, dims, { explode: 3 });
+    const z = (grp: THREE.Group, n: string) => new THREE.Box3().setFromObject(grp.getObjectByName(n)!).max.z;
+    expect(g.getObjectByName('glass')).toBeUndefined();
+    expect(z(g, 'art') - z(flat, 'art')).toBeCloseTo(3, 5);
+    expect(z(g, 'backing')).toBeCloseTo(z(flat, 'backing'), 5);
   });
 });
