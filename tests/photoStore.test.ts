@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { claimPhotos, createPhotoStore, prunePhotos } from '../src/model/photoStore';
+import { claimPhotos, createPhotoStore, holdPhotos, prunePhotos } from '../src/model/photoStore';
 
 const blobOf = (bytes: number[], type = 'image/jpeg') => new Blob([new Uint8Array(bytes)], { type });
 async function bytesOf(b: Blob): Promise<number[]> {
@@ -43,6 +43,15 @@ describe('photoStore', () => {
     expect(await prunePhotos(s, () => new Set([a]))).toBe(1);
     expect(await s.keys()).toEqual([a]);
     expect(await s.get(b)).toBeNull();
+  });
+  it('prunePhotos keeps a photo the undo history holds', async () => {
+    const s = createPhotoStore(new IDBFactory());
+    const a = await s.put(blobOf([1]));
+    claimPhotos(a); // saved, then replaced: no project uses it, but undo could bring it back
+    holdPhotos([a]);
+    expect(await prunePhotos(s, () => new Set())).toBe(0);
+    holdPhotos([]);
+    expect(await prunePhotos(s, () => new Set())).toBe(1);
   });
 
   it('prunePhotos keeps a photo put this session that no project has claimed yet', async () => {
