@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { FrameDims, FrameSpec, Project } from '../model/types';
 import { roomWallOf } from '../model/room';
 import { solveProjectRoom, type RoomCamera } from '../calc/calibration';
-import { pickDragWall, wallFrame, wallSize, wallToWorld, type RoomDims, type RoomWall } from '../calc/roomGeometry';
+import { pickDragWall, wallFrame, wallSize, wallToWorld, type RoomDims, type RoomWall, type Vec3 } from '../calc/roomGeometry';
 import { buildFrameGroup, disposeFrameGroup } from './frameMesh';
 import { clampPlacement, placementToWorld } from './placement';
 import { aimRoomLight, buildRoomEnv, makeWallTextures, srgbTexture, type WallTextures } from './roomEnv';
@@ -386,6 +386,11 @@ export class Viewport {
     this.raycaster.setFromCamera(ndc, this.camera);
   }
 
+  private rayArgs(): [Vec3, Vec3] {
+    const { origin: o, direction: d } = this.raycaster.ray;
+    return [[o.x, o.y, o.z], [d.x, d.y, d.z]];
+  }
+
   private onDown = (ev: PointerEvent): void => {
     if (!this.project) return;
     this.pointerRay(ev);
@@ -394,10 +399,13 @@ export class Viewport {
       this.onSelect(id);
       if (this.project.mode !== 'frame') {
         if (this.rs) {
-          const wall = roomWallOf(e.spec), { origin, direction } = this.raycaster.ray;
-          const hit = pickDragWall([origin.x, origin.y, origin.z], [direction.x, direction.y, direction.z], this.rs.room, [wall]);
+          const wall = roomWallOf(e.spec), { room } = this.rs;
+          // a straight-on wall view only drags frames on its own wall (selecting still works)
+          if ((this.view === 'left' || this.view === 'right') && this.view !== wall) return;
+          const hit = pickDragWall(...this.rayArgs(), room, [wall]);
           if (hit) {
-            const pl = e.spec.placement;
+            // offset from the rendered (clamped) position, not the raw stored one
+            const pl = clampPlacement(e.spec.placement, e.dims.outer, wallSize(wall, room));
             this.drag = { id, room: { wall, dx: pl.x - hit.x, dy: pl.y - hit.y } };
             this.controls.enabled = false;
           }
@@ -420,10 +428,10 @@ export class Viewport {
     this.pointerRay(ev);
     if ('room' in this.drag) {
       if (!this.rs) return;
-      const { room } = this.rs, d = this.drag.room, { origin, direction } = this.raycaster.ray;
+      const { room } = this.rs, d = this.drag.room;
       // photo, corner and orbit views let a frame cross the corner; a straight-on wall view stays on its wall
       const allowed: RoomWall[] = this.view === 'left' || this.view === 'right' ? [this.view] : ['left', 'right'];
-      const hit = pickDragWall([origin.x, origin.y, origin.z], [direction.x, direction.y, direction.z], room, allowed);
+      const hit = pickDragWall(...this.rayArgs(), room, allowed);
       if (!hit) return;
       if (hit.wall !== d.wall) { d.wall = hit.wall; d.dx = 0; }
       const c = clampPlacement({ x: hit.x + d.dx, y: hit.y + d.dy }, e.dims.outer, wallSize(d.wall, room));
