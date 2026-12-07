@@ -31,7 +31,7 @@ describe('unwarpWall', () => {
   });
 
   it('samples the photo where each wall point projects', () => {
-    let checked = 0, outside = 0;
+    let checked = 0;
     for (let j = 0; j < out.height; j++) {
       for (let i = 0; i < out.width; i++) {
         const wx = (i + 0.5) / 2, wy = room.wallHeight - (j + 0.5) / 2;
@@ -40,7 +40,6 @@ describe('unwarpWall', () => {
         if (!p || p.x < 0 || p.y < 0 || p.x > W - 1 || p.y > H - 1) {
           expect(r).toBe(200);
           expect(out.data[(j * out.width + i) * 4 + 3]).toBe(255);
-          outside++;
         } else if (Math.abs(p.x - 1280) >= 3) {
           expect(r).toBe(p.x < 1280 ? 255 : 0);
           checked++;
@@ -48,11 +47,26 @@ describe('unwarpWall', () => {
       }
     }
     expect(checked).toBeGreaterThan(1000);
-    expect(outside).toBeGreaterThanOrEqual(0);
   });
 
   it('left wall output width follows the left wall width', () => {
     expect(unwarpWall(src, cam, 'left', room, 2, [0, 0, 0]).width).toBe(288);
+  });
+
+  it('fills wall parts outside the photo with the neutral colour', () => {
+    const left = unwarpWall(src, cam, 'left', room, 2, [200, 200, 200]);
+    let outside = 0;
+    for (let j = 0; j < left.height; j++) {
+      for (let i = 0; i < left.width; i++) {
+        const p = projectPoint(cam, wallToWorld('left', (i + 0.5) / 2, room.wallHeight - (j + 0.5) / 2, room));
+        if (!p || p.x < 0 || p.y < 0 || p.x > W - 1 || p.y > H - 1) {
+          const o = (j * left.width + i) * 4;
+          expect([left.data[o], left.data[o + 1], left.data[o + 2], left.data[o + 3]]).toEqual([200, 200, 200, 255]);
+          outside++;
+        }
+      }
+    }
+    expect(outside).toBeGreaterThan(0);
   });
 });
 

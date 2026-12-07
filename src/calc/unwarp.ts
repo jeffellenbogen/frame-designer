@@ -24,7 +24,7 @@ export function unwarpWall(
         data[o] = outside[0]; data[o + 1] = outside[1]; data[o + 2] = outside[2]; data[o + 3] = 255;
         continue;
       }
-      const x0 = Math.min(Math.floor(p.x), maxX - 1 < 0 ? 0 : maxX - 1), y0 = Math.min(Math.floor(p.y), maxY - 1 < 0 ? 0 : maxY - 1);
+      const x0 = Math.min(Math.floor(p.x), Math.max(0, maxX - 1)), y0 = Math.min(Math.floor(p.y), Math.max(0, maxY - 1));
       const x1 = Math.min(x0 + 1, maxX), y1 = Math.min(y0 + 1, maxY);
       const fx = p.x - x0, fy = p.y - y0;
       for (let c = 0; c < 4; c++) {
