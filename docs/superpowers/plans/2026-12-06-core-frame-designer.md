@@ -29,7 +29,7 @@ plan doesn't implement them.
 ## Global Constraints
 
 - Units are inches everywhere. 1 Three.js unit = 1 inch.
-- Display format is a fraction reduced to the nearest 1/32", e.g. `101 1/32"`.
+- Display format is a fraction reduced to the nearest 1/32", e.g. `105 17/32"`.
   The decimal goes in parentheses where noted, to 3 places.
 - The app version is `0.1.0`. It is shown in the header and on the shop sheet.
   Bump the patch version for each later shipped fix (owner's global rule).
@@ -114,25 +114,31 @@ plan doesn't implement them.
 Cut order: top, right, bottom, left.
 
 **Stick span formula:**
-`span(L[]) = ΣL − n·F + F + (n−1)·kerf·√2 + 2·endTrim`
+`span(L[]) = ΣL + (n−1)·kerf·√2 + 2·endTrim`
 
-- One stick: 103 − 6 + 1.5 + 0.53033 + 2 = **101.03033** (shows as `101 1/32"`).
-- Two sticks [top, right] and [bottom, left]: each **52.17678**.
+The rabbet is cut before the miters, so every piece keeps its short edge on
+the rabbet side: pieces do not nest, and each needs its full long point.
+
+- One stick: 103 + 0.53033 + 2 = **105.53033** (shows as `105 17/32"`).
+- Two sticks [top, right] and [bottom, left]: each **53.67678**.
 
 **Rabbet cuts:**
-- Cut 1: blade height 0.46875, fence to far side of blade 1.125.
+- Cut 1 (back face down, outer edge against fence): blade height 0.46875,
+  fence to near side of blade 1.125.
 - Cut 2: blade height 0.375, fence 0.28125.
 
 **Lumber, 4/4 board (rough 1.0, 6 wide, 96 long, count 1), orientation auto:**
 - Face orientation: required thickness 1.0. Strip width 1.75. Strips per
   board = floor((6 + 0.125) / (1.75 + 0.125)) = 3.
 - Sticks:
-  - full stick rough 107.03 > 96, so it splits
-  - [top, right, bottom]: final 74.60355, rough 80.60355, on strip 0
+  - full stick rough 111.53 > 96, so it splits
+  - [top, right, bottom]: final 77.60355, rough 83.60355, on strip 0
   - [left]: final 29.75, rough 35.75, on strip 1
 - Enough.
-- boardFeet = 1.0 × 1.75 × 116.3536 / 144 = 1.41402.
-- Leftover: widthLeft 2.25; stripLengthLeft [15.39645, 60.25].
+- Piece positions (from the strip start): strip 0 top 4, right 27.92678,
+  bottom 55.85355; strip 1 left 4.
+- boardFeet = 1.0 × 1.75 × 119.35355 / 144 = 1.45048.
+- Leftover: widthLeft 2.25; stripLengthLeft [12.39645, 60.25].
 
 ---
 
@@ -353,9 +359,9 @@ export interface Project {
 export type PieceName = 'top' | 'right' | 'bottom' | 'left';
 export interface PieceCut { name: PieceName; longPoint: number; atRabbet: number; atSight: number }
 export interface StickPlan { pieces: PieceName[]; length: number }
-export interface RabbetCut { step: 1 | 2; setup: string; bladeHeight: number; fenceToFarSideOfBlade: number }
+export interface RabbetCut { step: 1 | 2; setup: string; bladeHeight: number; fenceToNearSideOfBlade: number }
 export interface CutList { faceWidth: number; depth: number; pieces: PieceCut[]; sticks: StickPlan[]; rabbetCuts: [RabbetCut, RabbetCut] }
-export function stickSpan(longPoints: number[], faceWidth: number, sawKerf: number, endTrim: number): number;
+export function stickSpan(longPoints: number[], sawKerf: number, endTrim: number): number;
 export function computeCutList(spec: FrameSpec, dims: FrameDims, allow: ShopAllowances, sticks: 1 | 2): CutList;
 ```
 
@@ -363,13 +369,13 @@ export function computeCutList(spec: FrameSpec, dims: FrameDims, allow: ShopAllo
   - **Pieces:** `pieces` are in the order top, right, bottom, left, with the
     long / rabbet / sight values from the Reference Case.
   - **`stickSpan`:**
-    - `stickSpan([23.75,27.75,23.75,27.75],1.5,0.125,1)` ≈ 101.03033
-    - `stickSpan([27.75],1.5,0.125,1)` = 29.75
-  - **One stick** (`sticks=1`): one stick of 101.03033.
+    - `stickSpan([23.75,27.75,23.75,27.75],0.125,1)` ≈ 105.53033
+    - `stickSpan([27.75],0.125,1)` = 29.75
+  - **One stick** (`sticks=1`): one stick of 105.53033.
   - **Two sticks** (`sticks=2`): `[['top','right'],['bottom','left']]`, each
-    52.17678.
+    53.67678.
   - **Rabbet cuts:** as in the Reference Case.
-    - `setup` strings: cut 1 `'Face down, outer edge against fence'`; cut 2
+    - `setup` strings: cut 1 `'Back face down (front up), outer edge against fence'`; cut 2
       `'On inner edge, front face against fence'`.
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement using the span formula from the Reference Case.
@@ -388,7 +394,12 @@ export function computeCutList(spec: FrameSpec, dims: FrameDims, allow: ShopAllo
 
 ```ts
 export type Orientation = 'face' | 'edge';
-export interface PlannedStick { boardId: string; boardCopy: number; strip: number; pieces: PieceName[]; finalLength: number; roughLength: number }
+export interface PiecePosition { name: PieceName; start: number; longPoint: number }
+export interface PlannedStick {
+  boardId: string; boardCopy: number; strip: number; pieces: PieceName[]; finalLength: number; roughLength: number;
+  offset: number;                   // start of the stick's rough blank along its strip
+  piecePositions: PiecePosition[];  // from the strip start: half the length allowance, end trim, then pieces kerf·√2 apart
+}
 export interface Leftover { boardId: string; boardCopy: number; widthLeft: number; stripLengthLeft: number[] }
 export interface LumberPlan {
   enough: boolean; orientation: Orientation | null; requiredThickness: number; stripWidth: number;
@@ -410,7 +421,7 @@ for each orientation to try (pref='auto' → ['face','edge'], else [pref]):
   pack pieces in cut order (top,right,bottom,left); if sticks===2, force a break after 'right':
     current group = []; for each piece: if roughLen(group+piece) fits the first strip
     (first-fit by remaining length) that can hold it, extend; else close group, start new.
-    roughLen(group) = stickSpan(group long points, F, sawKerf, endTrim) + allow.length
+    roughLen(group) = stickSpan(group long points, sawKerf, endTrim) + allow.length
     a group is placed on the first strip whose remaining length >= roughLen (first-fit)
   if any single piece cannot fit on any strip → shortfall
 choose: the orientation whose plan is enough; if both, least Σ(roughThickness − requiredThickness)
@@ -437,7 +448,7 @@ over used sticks; tie → 'face'. If none enough, return the 'face' attempt (or 
     `'top piece needs'` (top is first in cut order and needs 31 3/4" rough).
   - **Frame depth 1.25 on 4/4 only:** `enough=false`, with a shortfall
     starting `'No board is thick enough'`.
-  - **`sticks=2` on 4/4 6 × 96:** two sticks, rough 58.17678 each, on strips 0
+  - **`sticks=2` on 4/4 6 × 96:** two sticks, rough 59.67678 each, on strips 0
     and 1.
   - **Board with `count: 2`,** 3 wide × 60 long (one strip each, 1.875 needed per strip): [top, right] on copy 0, [bottom, left] on copy 1; enough.
 - [ ] **Step 2:** Run. Expected: FAIL.
@@ -698,9 +709,11 @@ create a "Untitled frame" project in wall mode.
   `formatSize`, `APP_VERSION`.
 - Produces:
   - `renderShopSheet(project: Project, frame: FrameSpec, dims: FrameDims, cut: CutList, lumber: LumberPlan): HTMLElement`
-  - `boardDiagramSvg(board: Board, copy: number, plan: LumberPlan, allow: ShopAllowances): string`
-    - draws the board outline to scale, strips as rects, pieces as labeled
-      trapezoids
+  - `boardDiagramSvg(board: Board, copy: number, plan: LumberPlan): string`
+    - schematic, drawn only from `piecePositions`: length to scale, each used
+      strip a fixed-height row, unused width a hatched row, pieces as
+      trapezoids with every short edge on the rabbet side, labels (piece name
+      and long point) at 9 pt or more when printed
     - each piece is `<polygon data-piece="top|right|bottom|left">`
 
 **Sheet sections, in order** (headings exactly as below):
@@ -711,8 +724,10 @@ create a "Untitled frame" project in wall mode.
   - warnings
   - one board diagram per used board copy
   - board feet and leftovers
-- **2 Milled stick:** final face width × depth; each stick's length and its
-  pieces.
+- **2 Milled stick:** final face width × depth. When the boards place the
+  sticks: the planned sticks (board, strip, final and rough length, pieces),
+  with the ideal continuous stick as a note. With no boards: the ideal
+  stick(s) from `cut.sticks`.
 - **3 Rabbet (table saw):** both cuts, with setup, blade height, and fence
   distance; the note "Verify both settings on a test piece before cutting
   your stock."
@@ -729,11 +744,11 @@ All values use `formatInches(..., { decimal: true })`.
 
 - [ ] **Step 1: Write the failing test.** Render the reference project with a
   4/4 6 × 96 board. The sheet's `textContent` contains each of:
-  - `101 1/32"`, `15/32"`, `1 1/8"`, `9/32"`
+  - `105 17/32"`, `15/32"`, `1 1/8"`, `9/32"`
   - `21 3/8"`, `25 3/8"`
   - `Enough lumber`, `v0.1.0`
 
-  Also, `boardDiagramSvg(board, 0, plan, allow)` contains 4 `data-piece=`
+  Also, `boardDiagramSvg(board, 0, plan)` contains 4 `data-piece=`
   occurrences.
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement and wire it into the app. The Print button calls
