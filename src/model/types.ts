@@ -28,5 +28,14 @@ export interface Project {
   wall: { width: number; height: number; color: string };
   frames: FrameSpec[]; selectedFrameId: string | null;
   boards: Board[]; allowances: ShopAllowances; sticks: 1 | 2; orientation: OrientationPref;
-  room: null; // Plan 2
+  room: RoomSetup | null;
+}
+export interface Pt { x: number; y: number }
+export type Segment = [Pt, Pt];
+export type RoomLineId = 'leftCeiling' | 'leftFloor' | 'rightCeiling' | 'rightFloor';
+export interface RoomSetup {
+  photo: { key: string; width: number; height: number }; // stored photo's pixel size
+  wallHeight: number; leftWidth: number; rightWidth: number; // inches
+  focal35: number | null;                                     // 35 mm-equivalent mm
+  lines: Partial<Record<RoomLineId, Segment>>;
 }

@@ -1,0 +1,73 @@
+export interface PhotoStore {
+  put(blob: Blob): Promise<string>;
+  get(key: string): Promise<Blob | null>;
+  remove(key: string): Promise<void>;
+  keys(): Promise<string[]>;
+}
+
+const DB_NAME = 'frame-designer-photos';
+const STORE = 'photos';
+
+interface Stored { bytes: ArrayBuffer; type: string }
+
+function readBytes(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === 'function') return blob.arrayBuffer();
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result as ArrayBuffer);
+    r.onerror = () => reject(r.error);
+    r.readAsArrayBuffer(blob);
+  });
+}
+
+const done = <T>(req: IDBRequest<T>): Promise<T> =>
+  new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+
+// Photos are stored as bytes plus type rather than as Blobs, which don't clone reliably everywhere.
+export function createPhotoStore(factory: IDBFactory = indexedDB): PhotoStore {
+  let dbPromise: Promise<IDBDatabase> | null = null;
+  function db(): Promise<IDBDatabase> {
+    dbPromise ??= new Promise((resolve, reject) => {
+      const open = factory.open(DB_NAME, 1);
+      open.onupgradeneeded = () => open.result.createObjectStore(STORE);
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    return dbPromise;
+  }
+  const objects = async (mode: IDBTransactionMode) => (await db()).transaction(STORE, mode).objectStore(STORE);
+
+  return {
+    async put(blob) {
+      const key = crypto.randomUUID();
+      const value: Stored = { bytes: await readBytes(blob), type: blob.type };
+      await done((await objects('readwrite')).put(value, key));
+      return key;
+    },
+    async get(key) {
+      const v = (await done((await objects('readonly')).get(key))) as Stored | undefined;
+      return v ? new Blob([v.bytes], { type: v.type }) : null;
+    },
+    async remove(key) {
+      await done((await objects('readwrite')).delete(key));
+    },
+    async keys() {
+      return (await done((await objects('readonly')).getAllKeys())).map(String);
+    },
+  };
+}
+
+/** Removes every stored photo whose key is not in `referenced`; returns how many were removed. */
+export async function prunePhotos(photos: PhotoStore, referenced: Set<string>): Promise<number> {
+  let n = 0;
+  for (const k of await photos.keys()) {
+    if (!referenced.has(k)) {
+      await photos.remove(k);
+      n++;
+    }
+  }
+  return n;
+}
