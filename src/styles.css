@@ -473,3 +473,6 @@ body {
 
 .undo-buttons { display: flex; gap: 2px; }
 .undo-buttons .btn:disabled { opacity: .4; cursor: default; }
+
+.closeup canvas.turnable { cursor: grab; touch-action: none; }
+.closeup canvas.turnable.turning { cursor: grabbing; }

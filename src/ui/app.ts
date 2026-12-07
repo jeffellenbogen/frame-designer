@@ -140,7 +140,6 @@ export function mountApp(root: HTMLElement): void {
     { label: 'Front', value: 'front' },
     { label: 'Corner', value: 'corner' },
     { label: 'Section', value: 'section' },
-    { label: 'Exploded', value: 'exploded' },
   ], v => { closeup.setView(v); closeupViews.set(v); });
   closeupViews.el.classList.add('seg-small');
   closeupViews.set('front');
