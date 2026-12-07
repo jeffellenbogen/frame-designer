@@ -59,3 +59,25 @@ describe('inchField positive', () => {
     expect(onValid).toHaveBeenCalledWith(0);
   });
 });
+
+describe('openOverlay', () => {
+  it('makes the rest of the page inert until it closes, and restores it', async () => {
+    const { openOverlay } = await import('../src/ui/fields');
+    const app = document.createElement('div');
+    document.body.append(app);
+    const a = document.createElement('div');
+    const closeA = openOverlay(a);
+    expect(a.isConnected).toBe(true);
+    expect(app.inert).toBe(true);
+    expect(a.inert).toBeFalsy();
+    const b = document.createElement('div'); // a second overlay on top (e.g. a confirm over the editor)
+    const closeB = openOverlay(b);
+    closeB();
+    expect(app.inert).toBe(true); // a is still open
+    closeA();
+    closeA(); // closing twice is harmless
+    expect(a.isConnected).toBe(false);
+    expect(app.inert).toBe(false);
+    app.remove();
+  });
+});

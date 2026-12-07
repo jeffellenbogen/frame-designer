@@ -4,7 +4,7 @@ import { projectSegment, solveProjectRoom, type SolveResult } from '../calc/cali
 import type { RoomWall } from '../calc/roomGeometry';
 import { unwarpWall, type RGBAImage } from '../calc/unwarp';
 import { formatInches } from '../units';
-import { button, el, inchField, numberField } from './fields';
+import { button, el, inchField, numberField, openOverlay } from './fields';
 import {
   drawLines, drawLoupe, drawOutlines, drawHandles, fitRect, hitHandle, loupeRect, toCanvas, toPhoto,
   wallEdges, LINE_COLORS, type Fit,
@@ -344,11 +344,11 @@ export function openCalibrator(deps: CalibratorDeps): () => void {
     observer?.disconnect();
     window.removeEventListener('resize', onResize);
     document.removeEventListener('keydown', onKey);
-    overlay.remove();
+    release();
     if (opener?.isConnected) opener.focus();
   };
 
-  document.body.append(overlay);
+  const release = openOverlay(overlay);
   document.addEventListener('keydown', onKey);
   window.addEventListener('resize', onResize);
   observer?.observe(stage);

@@ -323,6 +323,26 @@ describe('foreground controller', () => {
     expect(t.codec.toPng).toHaveBeenCalledTimes(1);
   });
 
+  it('Detect again during the automatic run waits for it instead of starting a second model run', async () => {
+    let finish!: (d: DepthMap) => void;
+    const p = roomProject();
+    const t = setup(p, () => new Promise((r) => { finish = r; }));
+    t.fg.sync();
+    await flush();
+    t.fg.edit();
+    await flush();
+    const again = [...document.querySelectorAll('button')].find(b => b.textContent === 'Detect again');
+    expect(again).toBeDefined();
+    again!.click();
+    await flush();
+    const s = solveProjectRoom(p.room!);
+    if (s.ok) finish(synthDepth(s.camera));
+    await flush();
+    expect(t.estimate).toHaveBeenCalledTimes(1);
+    document.querySelectorAll<HTMLButtonElement>('button').forEach(b => { if (b.textContent === 'Cancel') b.click(); });
+    expect(rejections).toEqual([]);
+  });
+
   it('restarts a run dropped by a project switch when the project is reopened', async () => {
     let finish!: (d: DepthMap) => void;
     const first = roomProject();

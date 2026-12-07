@@ -117,6 +117,7 @@ export function createForegroundController(deps: ForegroundDeps) {
   let fitted: { photoKey: string; sig: string } | null = null; // the camera last fitted from the cache, ok or not
   let refit: { sig: string; timer: ReturnType<typeof setTimeout> } | null = null;
   let fitting = false;
+  let inflight: { photoKey: string; promise: Promise<DepthMap> } | null = null;
 
   const current = (p: Project, photoKey: string) => deps.project() === p && p.room?.photo.key === photoKey;
 
@@ -159,8 +160,16 @@ export function createForegroundController(deps: ForegroundDeps) {
     });
   }
 
-  async function depthFor(photoKey: string): Promise<DepthMap> {
-    if (depthCache?.photoKey === photoKey) return depthCache.depth;
+  /** One model run per photo at a time: a second request while one is running waits for it. */
+  function depthFor(photoKey: string): Promise<DepthMap> {
+    if (depthCache?.photoKey === photoKey) return Promise.resolve(depthCache.depth);
+    if (inflight?.photoKey === photoKey) return inflight.promise;
+    const promise = estimateFor(photoKey).finally(() => { if (inflight?.promise === promise) inflight = null; });
+    inflight = { photoKey, promise };
+    return promise;
+  }
+
+  async function estimateFor(photoKey: string): Promise<DepthMap> {
     const blob = await deps.photos.get(photoKey);
     if (!blob) throw new Error(MISSING);
     const depth = await estimate(blob, (pr) => {
@@ -300,7 +309,8 @@ export function createForegroundController(deps: ForegroundDeps) {
   }
 
   function status(): ForegroundStatus {
-    const room = deps.project().room;
+    const p = deps.project();
+    const room = p.mode === 'room' ? p.room : null;
     if (!room) return NONE;
     const run = runs.get(room.photo.key);
     // A failed refit keeps showing the old auto mask, but says it failed.
@@ -314,7 +324,7 @@ export function createForegroundController(deps: ForegroundDeps) {
 
   function retry(): void {
     const p = deps.project();
-    const room = p.room;
+    const room = p.mode === 'room' ? p.room : null;
     if (!room) return;
     fitted = null;
     if (room.mask) {
