@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { IDBFactory } from 'fake-indexeddb';
+import { createPhotoStore, prunePhotos } from '../src/model/photoStore';
 import { createStore, exportProject, importProject, readProjectFile } from '../src/model/store';
 import { defaultAllowances, defaultProject } from '../src/model/defaults';
 import { computeFrame } from '../src/calc/frameGeometry';
@@ -177,5 +179,17 @@ describe('photos in project files', () => {
     const p = defaultProject('wall');
     p.room = { photo: { key: 'k', width: 10, height: 10 }, wallHeight: 96, leftWidth: 100, rightWidth: 100, focal35: null, lines: {}, mask: null };
     expect(importProject(exportProject(p)).room).toEqual(p.room);
+  });
+
+  it('a save claims its photo and mask, so a prune may remove them once no project uses them', async () => {
+    const photos = createPhotoStore(new IDBFactory());
+    const photo = await photos.put(new Blob([new Uint8Array([1])], { type: 'image/jpeg' }));
+    const mask = await photos.put(new Blob([new Uint8Array([2])], { type: 'image/png' }));
+    expect(await prunePhotos(photos, () => new Set())).toBe(0); // unclaimed: on their way into a project
+    const p = defaultProject('room');
+    p.room = { photo: { key: photo, width: 10, height: 10 }, wallHeight: 96, leftWidth: 100, rightWidth: 100, focal35: null, lines: {}, mask };
+    createStore(memStorage()).save(p);
+    expect(await prunePhotos(photos, () => new Set([photo]))).toBe(1); // the mask was replaced since
+    expect(await photos.keys()).toEqual([photo]);
   });
 });

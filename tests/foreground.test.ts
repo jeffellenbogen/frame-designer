@@ -69,6 +69,7 @@ function codec() {
   };
 }
 
+const link = (line: HTMLElement, text: string) => [...line.querySelectorAll('button')].find((b) => b.textContent === text)!;
 const flush = async () => { for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0)); };
 
 function setup(project: Project, estimate?: (b: Blob, on?: (p: { phase: 'download'; fraction: number } | { phase: 'running' }) => void) => Promise<DepthMap>) {
@@ -88,7 +89,7 @@ function setup(project: Project, estimate?: (b: Blob, on?: (p: { phase: 'downloa
   const fg = createForegroundController({
     project: () => current, photos, store, viewport, changed, estimate: est, toPng: c.toPng, fromPng: c.fromPng, photo, error,
   });
-  return { fg, photos, viewport, changed, estimate: est, codec: c, photo, error, switchTo: (p: Project) => { current = p; } };
+  return { fg, photos, store, viewport, changed, estimate: est, codec: c, photo, error, switchTo: (p: Project) => { current = p; } };
 }
 
 describe('foreground controller', () => {
@@ -447,8 +448,87 @@ describe('foreground controller', () => {
     expect(p.room!.mask).toBe(key);
   });
 
+  it('replacing a mask deletes only the mask it replaced, and only when nothing uses it', async () => {
+    const { p, t, old } = await detected();
+    t.photos.blobs.set('orphan', new Blob([new Uint8Array([2])])); // e.g. a photo being picked right now
+    await t.fg.saveEdited({ ...t.codec.toPng.mock.calls[0][0] });
+    const mine = p.room!.mask!;
+    expect(t.photos.blobs.has(old)).toBe(false);
+    expect(t.photos.blobs.has('orphan')).toBe(true); // no global prune
+    expect([...t.photos.blobs.keys()].sort()).toEqual(['orphan', 'photo-1', mine].sort());
+
+    // A saved project (e.g. a duplicate) still uses the mask: it stays.
+    const dup = structuredClone(p);
+    t.store.list = () => [{ id: dup.id }] as ReturnType<Store['list']>;
+    t.store.load = () => dup;
+    await t.fg.saveEdited({ ...t.codec.toPng.mock.calls[0][0] });
+    expect(p.room!.mask).not.toBe(mine);
+    expect(t.photos.blobs.has(mine)).toBe(true);
+  });
+
+  it("doesn't detect for a room kept in another mode", async () => {
+    const p = roomProject();
+    p.mode = 'wall';
+    const t = setup(p);
+    t.fg.sync();
+    await flush();
+    expect(t.estimate).not.toHaveBeenCalled();
+    expect(p.room!.mask).toBeNull();
+    p.mode = 'room';
+    t.fg.sync();
+    await flush();
+    expect(t.estimate).toHaveBeenCalledTimes(1);
+    expect(p.room!.mask).toBeTruthy();
+  });
+
+  it("Try again after a failed refit estimates again when the cached depth map is another photo's", async () => {
+    const p = roomProject();
+    const t = setup(p, async () => synthDepth(truthCam));
+    t.fg.sync();
+    await flush();
+    const old = p.room!.mask!;
+    await settle(t, [() => { p.room!.lines = wrongLines(); }], REFIT_MS);
+    expect(t.fg.status().state).toBe('failed');
+
+    // Another photo's detection, which doesn't fit, replaces the cached depth map.
+    const other = roomProject();
+    other.room!.photo.key = 'photo-2';
+    other.room!.lines = wrongLines();
+    t.photos.blobs.set('photo-2', new Blob([new Uint8Array([3])], { type: 'image/jpeg' }));
+    t.switchTo(other);
+    t.fg.sync();
+    await flush();
+    expect(t.estimate).toHaveBeenCalledTimes(2);
+
+    t.switchTo(p);
+    p.room!.lines = projectLines(truthCam);
+    nudge(p, 1); // corrected, but there is no depth map for this photo to refit from
+    t.fg.sync();
+    await flush();
+    expect(p.room!.mask).toBe(old);
+    expect(t.fg.status().state).toBe('failed');
+    link(t.fg.line(), 'Try again').click();
+    await flush();
+    expect(t.estimate).toHaveBeenCalledTimes(3);
+    expect(p.room!.mask).not.toBe(old);
+    expect(t.fg.status()).toEqual({ state: 'ready' });
+    expect(rejections).toEqual([]);
+  });
+
+  it('Try again after a failed refit clears the failure once the camera is back where the mask fits', async () => {
+    const { p, t, old } = await detected();
+    const good = p.room!.lines;
+    await settle(t, [() => { p.room!.lines = wrongLines(); }], REFIT_MS);
+    expect(t.fg.status().state).toBe('failed');
+    p.room!.lines = good;
+    t.fg.sync();
+    link(t.fg.line(), 'Try again').click();
+    await flush();
+    expect(t.fg.status()).toEqual({ state: 'ready' });
+    expect(p.room!.mask).toBe(old);
+  });
+
   describe('brush editor', () => {
-    const link = (line: HTMLElement, text: string) => [...line.querySelectorAll('button')].find((b) => b.textContent === text)!;
     const editorButton = (text: string) =>
       [...document.querySelectorAll<HTMLButtonElement>('.mask-editor-overlay button')].find((b) => b.textContent === text)!;
     const overlays = () => document.querySelectorAll('.mask-editor-overlay');
@@ -457,23 +537,41 @@ describe('foreground controller', () => {
       document.body.replaceChildren();
     });
 
-    it('Edit… opens the editor on the detected mask, and Save stores it as a hand-made mask', async () => {
+    it('Edit… opens the editor on the detected mask; an unchanged Save stores nothing and keeps it auto', async () => {
       const p = roomProject();
       const t = setup(p);
       t.fg.sync();
       await flush();
       const old = p.room!.mask!;
-      const detectedMask: MaskImage = t.codec.toPng.mock.calls[0][0];
       link(t.fg.line(), 'Edit…').click();
       await flush();
       expect(overlays()).toHaveLength(1);
       expect(t.photo).toHaveBeenCalledWith('photo-1');
+      expect(document.activeElement?.textContent).not.toBe('Save'); // Enter on open mustn't save
+      editorButton('Save').click();
+      await flush();
+      expect(overlays()).toHaveLength(0);
+      expect(t.codec.toPng).toHaveBeenCalledTimes(1);
+      expect(p.room!.mask).toBe(old);
+      await settle(t, [() => nudge(p, 1)], REFIT_MS * 2);
+      expect(t.codec.toPng).toHaveBeenCalledTimes(2); // still refitted as an auto mask
+      expect(rejections).toEqual([]);
+    });
+
+    it('Save after an edit stores it as a hand-made mask', async () => {
+      const p = roomProject();
+      const t = setup(p);
+      t.fg.sync();
+      await flush();
+      const old = p.room!.mask!;
+      link(t.fg.line(), 'Edit…').click();
+      await flush();
+      editorButton('Clear').click(); // a change only if it opened on the detected (non-empty) mask
       editorButton('Save').click();
       await flush();
       expect(overlays()).toHaveLength(0);
       const saved: MaskImage = t.codec.toPng.mock.calls[1][0];
-      expect(saved.data).toEqual(detectedMask.data);
-      expect(saved.data).not.toBe(detectedMask.data);
+      expect(saved.data.every((v) => v === 0)).toBe(true);
       expect(p.room!.mask).not.toBe(old);
       await settle(t, [() => nudge(p, 1)], REFIT_MS * 2);
       expect(t.codec.toPng).toHaveBeenCalledTimes(2); // never refitted
@@ -487,13 +585,13 @@ describe('foreground controller', () => {
       await flush();
       link(t.fg.line(), 'Paint by hand…').click();
       await flush();
-      editorButton('Save').click();
+      editorButton('Clear').click();
+      editorButton('Save').click(); // still empty, as it opened: nothing to store
       await flush();
-      const saved: MaskImage = t.codec.toPng.mock.calls[0][0];
-      expect({ width: saved.width, height: saved.height }).toEqual(maskSize(p.room!.photo));
-      expect(saved.data.every((v) => v === 0)).toBe(true);
-      expect(p.room!.mask).toBeTruthy();
-      expect(t.fg.line().textContent).toBe('Foreground: none found · Edit…');
+      expect(overlays()).toHaveLength(0);
+      expect(t.codec.toPng).not.toHaveBeenCalled();
+      expect(p.room!.mask).toBeNull();
+      expect(t.fg.status().state).toBe('failed');
     });
 
     it('Detect again estimates and fits again, whatever was tried this session', async () => {
@@ -530,6 +628,7 @@ describe('foreground controller', () => {
       vi.spyOn(t.photos, 'put').mockRejectedValueOnce(new Error('The browser storage is full.'));
       link(t.fg.line(), 'Edit…').click();
       await flush();
+      editorButton('Clear').click();
       editorButton('Save').click();
       await flush();
       expect(overlays()).toHaveLength(1);

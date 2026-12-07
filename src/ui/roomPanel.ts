@@ -174,7 +174,7 @@ export function createRoomController(deps: RoomControllerDeps) {
       const loaded = await loadRoomPhoto(picked);
       const key = await deps.photos.put(loaded.blob);
       const canvas = await photoToCanvas(loaded.blob);
-      if (deps.project() !== p) return; // switched projects meanwhile; the orphan is pruned later
+      if (deps.project() !== p) return; // switched projects meanwhile; the orphan is pruned in a later session
       const photo = { key, width: loaded.width, height: loaded.height };
       const replaced = !!p.room;
       if (p.room) Object.assign(p.room, { photo, focal35: loaded.focal35, lines: {}, mask: null });

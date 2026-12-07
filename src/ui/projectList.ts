@@ -1,7 +1,7 @@
 import type { Project, ProjectMode } from '../model/types';
 import { defaultProject } from '../model/defaults';
 import { createStore, exportProject, readProjectFile } from '../model/store';
-import { prunePhotos, type PhotoStore } from '../model/photoStore';
+import { claimPhotos, prunePhotos, type PhotoStore } from '../model/photoStore';
 import { computeFrame } from '../calc/frameGeometry';
 import { button, el } from './fields';
 
@@ -125,11 +125,11 @@ export function referencedPhotoKeys(store: Store): Set<string> {
 
 /** Drops stored photos no saved project (or `keep`) uses. Best-effort: errors are ignored. */
 export function prunePhotosFor(store: Store, photos: PhotoStore, keep?: string): void {
-  void (async () => {
+  prunePhotos(photos, () => {
     const used = referencedPhotoKeys(store);
     if (keep) used.add(keep);
-    await prunePhotos(photos, used);
-  })().catch(() => { /* ignore */ });
+    return used;
+  }).catch(() => { /* ignore */ });
 }
 
 export async function exportProjectFile(p: Project, photos: PhotoStore): Promise<void> {
@@ -241,7 +241,8 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
       const { project: p, notice } = await importProjectWithPhotos(await file.text(), deps.photos);
       const r = isUsableProject(p) ? store.save(p) : null;
       if (!r?.ok) {
-        prunePhotosFor(store, deps.photos); // the photo just stored belongs to nothing
+        claimPhotos(p.room?.photo.key, p.room?.mask); // the photo just stored belongs to nothing
+        prunePhotosFor(store, deps.photos);
         say(!r ? "That file isn't a valid frame project."
           : r.reason === 'quota' ? "Couldn't import: browser storage is full. Delete or export other projects first."
           : "Couldn't save the imported project.", true);

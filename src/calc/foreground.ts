@@ -9,7 +9,14 @@ export interface DepthMap { width: number; height: number; data: Float32Array }
 export const FOREGROUND_MARGIN = 6;
 
 export type ForegroundResult =
-  | { ok: true; mask: MaskImage; a: number; b: number; inlierShare: number }
+  | {
+      ok: true; mask: MaskImage; a: number; b: number;
+      /**
+       * Diagnostic only, not a quality gate: the share of samples near the final fit. It mostly
+       * tracks how much of the wall is clear, so a cluttered room scores low even when the fit is good.
+       */
+      inlierShare: number;
+    }
   | { ok: false; reason: string };
 
 const WALLS: RoomWall[] = ['right', 'left'];
@@ -93,9 +100,9 @@ export function fitForeground(
     res.map((_, i) => i).sort((p, q) => res[p] - res[q]).slice(lo, Math.max(lo + 2, hi));
 
   // Occluders are always closer, so their residual is positive and the wall is the
-  // lower envelope: trim the positive side hard. The most negative 10% is dropped too,
-  // since samples that see beyond the wall (openings, or a slightly off camera at the
-  // wall edges) would otherwise capture the fit.
+  // lower envelope: trim the positive side hard. From pass 3 on, the most negative 10% is
+  // dropped too, since samples that see beyond the wall (openings, or a slightly off camera
+  // at the wall edges) would otherwise capture the fit.
   let idx = invZ.map((_, i) => i);
   let fit = lineFit(invZ, model, idx);
   // The kept share shrinks each pass so that, with most of the wall hidden, the

@@ -19,6 +19,7 @@ export class ForegroundOverlay {
   constructor() {
     this.mesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
     this.mesh.frustumCulled = false;
+    this.mesh.position.z = -0.5; // between the near (0) and far (1) planes, not exactly on one
     this.scene.add(this.mesh);
   }
 

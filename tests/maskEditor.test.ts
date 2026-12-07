@@ -45,8 +45,16 @@ describe('mask editor', () => {
   const row = (m: MaskImage, y: number, x0: number, x1: number) => [...m.data.subarray(y * m.width + x0, y * m.width + x1 + 1)];
   const overlays = () => document.querySelectorAll('.mask-editor-overlay');
 
-  /** Clicks Save (which closes the editor) and returns the mask it passed. */
-  const saved = (onSave: ReturnType<typeof vi.fn>): MaskImage => { btn('Save').click(); return onSave.mock.calls.at(-1)![0]; };
+  /**
+   * Clicks Save (which closes the editor) and returns the mask it passed, or `start` (default: empty)
+   * when nothing had changed, as then Save just closes.
+   */
+  const saved = (onSave: ReturnType<typeof vi.fn>, start = emptyMask({ width: W, height: H })): MaskImage => {
+    const calls = onSave.mock.calls.length;
+    btn('Save').click();
+    expect(overlays()).toHaveLength(0);
+    return onSave.mock.calls.length > calls ? onSave.mock.calls.at(-1)![0] : start;
+  };
 
   beforeEach(() => {
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => null);
@@ -120,7 +128,9 @@ describe('mask editor', () => {
     btn('Undo').click();
     btn('Undo').click();
     expect(btn('Undo').disabled).toBe(true);
-    expect(saved(onSave).data).toEqual(start.data);
+    btn('Save').click();
+    expect(onSave).not.toHaveBeenCalled(); // back to the starting mask exactly: nothing to save
+    expect(overlays()).toHaveLength(0);
   });
 
   it('keeps at most 20 strokes of undo', () => {
@@ -148,7 +158,17 @@ describe('mask editor', () => {
     const { onSave } = open(start);
     btn('Clear').click();
     btn('Undo').click();
-    expect(saved(onSave).data.every((v) => v === 255)).toBe(true);
+    expect(saved(onSave, start).data.every((v) => v === 255)).toBe(true);
+  });
+
+  it('opens with focus off Save, and an unchanged Save just closes', () => {
+    const start = emptyMask({ width: W, height: H });
+    start.data.fill(255, 0, W);
+    const { onSave } = open(start);
+    expect(document.activeElement).toBe(btn('Add'));
+    btn('Save').click();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(overlays()).toHaveLength(0);
   });
 
   it('Save passes a copy of the edited mask and closes', () => {

@@ -59,6 +59,7 @@ export function openMaskEditor(opts: MaskEditorOptions): { close(): void } {
   if (current?.overlay.isConnected) return { close: current.close };
   const { photo } = opts;
   const mask: MaskImage = { width: opts.mask.width, height: opts.mask.height, data: opts.mask.data.slice() };
+  const start = mask.data.slice(); // what it was opened with, to tell an unchanged Save
   const full: Rect = { x0: 0, y0: 0, x1: mask.width - 1, y1: mask.height - 1 };
   const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
@@ -219,6 +220,8 @@ export function openMaskEditor(opts: MaskEditorOptions): { close(): void } {
 
   function saveMask(): void {
     if (busy) return;
+    // Nothing changed: just close, so an auto-detected mask isn't turned into a hand-made one.
+    if (mask.data.every((v, i) => v === start[i])) { close(); return; }
     const result = opts.onSave({ width: mask.width, height: mask.height, data: mask.data.slice() });
     if (!(result instanceof Promise)) { close(); return; }
     busy = true;
@@ -325,6 +328,6 @@ export function openMaskEditor(opts: MaskEditorOptions): { close(): void } {
   refreshBrush();
   layout();
   paintTint(full);
-  save.focus();
+  toolButtons[0][1].focus(); // not Save: Enter on open would save the unchanged mask
   return { close };
 }
