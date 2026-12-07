@@ -7,6 +7,7 @@ import { pickDragWall, wallFrame, wallSize, wallToWorld, type RoomDims, type Roo
 import { buildFrameGroup, disposeFrameGroup } from './frameMesh';
 import { clampPlacement, placementToWorld } from './placement';
 import { aimRoomLight, buildRoomEnv, makeWallTextures, srgbTexture, type WallTextures } from './roomEnv';
+import { ForegroundOverlay, foregroundPassNeeded } from './foregroundOverlay';
 import { fitDistance, roomViewPose, threeCameraFrom, type RoomView } from './roomViews';
 
 export type ViewName = 'front' | 'angle' | 'orbit' | RoomView;
@@ -70,6 +71,7 @@ export class Viewport {
   private fitKey = '';
   private dimsById = new Map<string, FrameDims>();
   private photo: { key: string; canvas: HTMLCanvasElement } | null = null;
+  private foreground = new ForegroundOverlay();
   private rs: RoomScene | null = null;
   private tex: { sig: string; t: WallTextures } | null = null;
 
@@ -148,6 +150,11 @@ export class Viewport {
     if (this.project) this.update(this.project, this.dimsById);
   }
 
+  /** The occlusion mask (white = foreground), drawn over the frames in the photo view; null removes it. */
+  setForeground(mask: { key: string; canvas: HTMLCanvasElement } | null): void {
+    this.foreground.setMask(mask);
+  }
+
   setView(v: ViewName, instant = false): void {
     const wasPhoto = this.photoView();
     this.view = v;
@@ -202,10 +209,12 @@ export class Viewport {
     this.outline.visible = false;
     try {
       this.renderer.render(this.scene, this.camera);
+      this.renderForeground();
       return this.renderer.domElement.toDataURL('image/png');
     } finally {
       this.outline.visible = shown;
       this.renderer.render(this.scene, this.camera);
+      this.renderForeground();
     }
   }
 
@@ -221,6 +230,7 @@ export class Viewport {
     this.entries.clear();
     this.clearEnv();
     this.disposeTextures();
+    this.foreground.dispose();
     this.outline.geometry.dispose();
     (this.outline.material as THREE.Material).dispose();
     this.renderer.dispose();
@@ -378,7 +388,18 @@ export class Viewport {
     }
     if (this.controls.enabled) this.controls.update();
     this.renderer.render(this.scene, this.camera);
+    this.renderForeground();
   };
+
+  /** Photo again, through the mask, over the frames. The canvas is the photo rectangle, so NDC -1..1 lines up. */
+  private renderForeground(): void {
+    const bg = this.scene.background;
+    if (!foregroundPassNeeded(this.view, this.rs !== null, this.foreground.hasMask) || !(bg instanceof THREE.Texture)) return;
+    this.foreground.setPhoto(bg);
+    const auto = this.renderer.autoClear;
+    this.renderer.autoClear = false;
+    try { this.renderer.render(this.foreground.scene, this.foreground.camera); } finally { this.renderer.autoClear = auto; }
+  }
 
   private pointerRay(ev: PointerEvent): void {
     const r = this.renderer.domElement.getBoundingClientRect();
