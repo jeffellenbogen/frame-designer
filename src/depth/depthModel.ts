@@ -12,7 +12,29 @@ export type DepthResponse =
   | { id: number; type: 'done'; width: number; height: number; data: Float32Array }
   | { id: number; type: 'error'; message: string };
 
-const DOWNLOAD_FAILED = "Couldn't download the foreground model. Check the connection; you can still paint the foreground by hand.";
+export const DOWNLOAD_FAILED = "Couldn't download the foreground model. Check the connection; you can still paint the foreground by hand.";
+
+/** Longest edge (px) of the depth map posted back; the foreground fit only needs a coarse map. */
+export const MAX_DEPTH_EDGE = 640;
+
+/** Area-average downsample so the long edge is at most maxEdge. Returns the input if already small. */
+export function downsampleDepth(map: DepthMap, maxEdge = MAX_DEPTH_EDGE): DepthMap {
+  const long = Math.max(map.width, map.height);
+  if (long <= maxEdge) return map;
+  const k = maxEdge / long;
+  const w = Math.max(1, Math.round(map.width * k)), h = Math.max(1, Math.round(map.height * k));
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.floor(y * map.height / h), y1 = Math.max(y0 + 1, Math.floor((y + 1) * map.height / h));
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.floor(x * map.width / w), x1 = Math.max(x0 + 1, Math.floor((x + 1) * map.width / w));
+      let sum = 0;
+      for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) sum += map.data[yy * map.width + xx];
+      out[y * w + x] = sum / ((y1 - y0) * (x1 - x0));
+    }
+  }
+  return { width: w, height: h, data: out };
+}
 
 /** Aggregate per-file byte progress into 0..1. Files with no known total are ignored. */
 export function combineProgress(files: Record<string, { loaded: number; total: number }>): number {
