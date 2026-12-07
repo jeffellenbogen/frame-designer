@@ -256,9 +256,9 @@ out of frame. Eyeballed corner points would silently produce a wrong scale.
 1. Load a photo. Enter the wall height, left wall width, and right wall width.
 2. Drag line segments onto any visible stretch of:
    - the left wall's ceiling line
-   - the left wall's floor/baseboard line
+   - the left wall's floor line (where the baseboard meets the floor)
    - the right wall's ceiling line
-   - the right wall's floor/baseboard line
+   - the right wall's floor line (where the baseboard meets the floor)
 
    At least three are required. A fourth refines the result. A magnifier
    loupe helps with placement.
