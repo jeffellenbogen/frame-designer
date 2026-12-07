@@ -98,6 +98,21 @@ describe('computeFrame', () => {
     expect(d.warnings.find((x) => x.code === 'rabbet-too-deep')?.level).toBe('error');
   });
 
+  it('errors when the package would be smaller than the sight opening', () => {
+    const f = defaultFrame();
+    f.clearance = 0.5; // more than the 0.375 rabbet width
+    const d = computeFrame(f);
+    expect(d.package.width).toBeLessThan(d.sight.width);
+    const w = d.warnings.find((x) => x.code === 'package-smaller-than-sight');
+    expect(w?.level).toBe('error');
+    expect(w?.message).toContain('fall out the front');
+    expect(w?.message).toContain('reduce the clearance or widen the rabbet');
+    expect(codes(defaultFrame())).not.toContain('package-smaller-than-sight');
+    const even = defaultFrame();
+    even.clearance = 0.375; // package exactly the sight size: rests on nothing, but is not smaller
+    expect(codes(even)).not.toContain('package-smaller-than-sight');
+  });
+
   it('errors on nonpositive input without producing NaN', () => {
     const d = computeFrame(frame((f) => { f.art.width = 0; }));
     expect(d.warnings.find((x) => x.code === 'nonpositive')?.level).toBe('error');

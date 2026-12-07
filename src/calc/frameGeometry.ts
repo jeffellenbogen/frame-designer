@@ -1,4 +1,4 @@
-import { ceil32, formatInches } from '../units';
+import { ceil32, formatInches, formatSize } from '../units';
 import { RABBET_AUTO_EXTRA, THIN_LIP } from '../model/defaults';
 import type { FrameDims, FrameSpec, Size, Warning } from '../model/types';
 
@@ -101,6 +101,13 @@ export function computeFrame(spec: FrameSpec): FrameDims {
       level: 'warn',
       code: 'thin-lip',
       message: `The front lip (${formatInches(frontLip)}) is thinner than ${formatInches(THIN_LIP)}.`,
+    });
+  }
+  if (!nonpositive && (pkg.width < sight.width - EPS || pkg.height < sight.height - EPS)) {
+    warnings.push({
+      level: 'error',
+      code: 'package-smaller-than-sight',
+      message: `The glass, mat and backing (${formatSize(pkg)}) would be smaller than the frame opening (${formatSize(sight)}) and fall out the front — reduce the clearance or widen the rabbet.`,
     });
   }
   if (manualDepth !== null && stack > rabbetDepth + EPS) {
