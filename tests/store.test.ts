@@ -175,7 +175,7 @@ describe('photos in project files', () => {
   });
   it('keeps a valid room through import', () => {
     const p = defaultProject('wall');
-    p.room = { photo: { key: 'k', width: 10, height: 10 }, wallHeight: 96, leftWidth: 100, rightWidth: 100, focal35: null, lines: {} };
+    p.room = { photo: { key: 'k', width: 10, height: 10 }, wallHeight: 96, leftWidth: 100, rightWidth: 100, focal35: null, lines: {}, mask: null };
     expect(importProject(exportProject(p)).room).toEqual(p.room);
   });
 });

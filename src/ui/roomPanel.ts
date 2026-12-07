@@ -170,7 +170,7 @@ export function createRoomController(deps: RoomControllerDeps) {
       if (deps.project() !== p) return; // switched projects meanwhile; the orphan is pruned later
       const photo = { key, width: loaded.width, height: loaded.height };
       const replaced = !!p.room;
-      if (p.room) Object.assign(p.room, { photo, focal35: loaded.focal35, lines: {} });
+      if (p.room) Object.assign(p.room, { photo, focal35: loaded.focal35, lines: {}, mask: null });
       else p.room = defaultRoom(photo, loaded.focal35, p.wall);
       cache = { key, canvas };
       requested = key;

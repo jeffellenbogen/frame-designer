@@ -104,17 +104,21 @@ function dataUrlToBlob(url: string): Blob {
 
 /** The project's room photo as data URLs keyed by its photo key; empty when there is none to embed. */
 export async function embeddedPhotos(p: Project, photos: PhotoStore): Promise<Record<string, string>> {
-  const key = p.room?.photo.key;
-  const blob = key ? await photos.get(key) : null;
-  return key && blob ? { [key]: await blobToDataUrl(blob) } : {};
+  const out: Record<string, string> = {};
+  for (const key of [p.room?.photo.key, p.room?.mask]) {
+    const blob = key ? await photos.get(key) : null;
+    if (key && blob) out[key] = await blobToDataUrl(blob);
+  }
+  return out;
 }
 
 /** Photo keys used by the saved projects. */
 export function referencedPhotoKeys(store: Store): Set<string> {
   const keys = new Set<string>();
   for (const s of store.list()) {
-    const key = store.load(s.id)?.room?.photo.key;
-    if (key) keys.add(key);
+    const room = store.load(s.id)?.room;
+    if (room?.photo.key) keys.add(room.photo.key);
+    if (room?.mask) keys.add(room.mask);
   }
   return keys;
 }
@@ -145,6 +149,14 @@ export async function importProjectWithPhotos(json: string, photos: PhotoStore):
   } catch { /* unreadable data: treated as missing */ }
   if (!blob) return { project: { ...project, room: null }, notice: NO_PHOTO_NOTICE };
   project.room.photo.key = await photos.put(blob);
+  const maskKey = project.room.mask;
+  project.room.mask = null;
+  if (maskKey) {
+    try {
+      const url = files[maskKey];
+      if (url) project.room.mask = await photos.put(dataUrlToBlob(url));
+    } catch { /* unreadable mask: treated as missing */ }
+  }
   return { project, notice: null };
 }
 
