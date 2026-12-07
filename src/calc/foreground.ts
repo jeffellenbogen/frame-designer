@@ -1,6 +1,6 @@
-import type { RoomCamera } from './calibration';
+import { pixelRayDirection, type RoomCamera } from './calibration';
 import { emptyMask, maskSize, type MaskImage } from './mask';
-import { wallSize, type RoomDims, type RoomWall } from './roomGeometry';
+import { wallSize, type RoomDims, type RoomWall, type Vec3 } from './roomGeometry';
 
 /** Relative inverse depth (larger = closer), as Depth Anything outputs, covering the whole photo. */
 export interface DepthMap { width: number; height: number; data: Float32Array }
@@ -13,6 +13,7 @@ export type ForegroundResult =
   | { ok: false; reason: string };
 
 const WALLS: RoomWall[] = ['right', 'left'];
+const ray: Vec3 = [0, 0, 0];
 
 /**
  * Camera-space depth of the nearest wall point seen through photo pixel (px, py),
@@ -20,11 +21,9 @@ const WALLS: RoomWall[] = ['right', 'left'];
  * R^T * (dx, dy, 1), so the hit distance t along it equals the camera-space z.
  */
 function wallDepthAt(cam: RoomCamera, room: RoomDims, px: number, py: number): number {
-  const dx = (px - cam.imageWidth / 2) / cam.focalPx, dy = (py - cam.imageHeight / 2) / cam.focalPx;
-  const r = cam.rotation, c = cam.position;
-  const d = [
-    r[0] * dx + r[3] * dy + r[6], r[1] * dx + r[4] * dy + r[7], r[2] * dx + r[5] * dy + r[8],
-  ];
+  const d = ray;
+  pixelRayDirection(cam, px, py, d);
+  const c = cam.position;
   let best = NaN;
   for (const wall of WALLS) {
     const ax = wall === 'right' ? 2 : 0; // right wall: plane z = 0, left wall: plane x = 0
@@ -85,27 +84,43 @@ export function fitForeground(
   const mismatch = { ok: false as const, reason: "The depth model's result doesn't match the walls." };
   if (invZ.length < 50) return noWalls;
 
+  const n = invZ.length;
+  const signed = (f: { a: number; b: number }) => model.map((m, i) => m - (f.a * invZ[i] + f.b));
+  const lowest = (res: number[], keep: number) =>
+    res.map((_, i) => i).sort((p, q) => res[p] - res[q]).slice(0, Math.max(2, keep));
+
+  // Occluders are always closer, so their residual is positive and the wall is the
+  // lower envelope: trim one-sided, keeping the samples with the smallest signed residual.
   let idx = invZ.map((_, i) => i);
   let fit = lineFit(invZ, model, idx);
-  const residuals = (f: { a: number; b: number }) => model.map((m, i) => Math.abs(m - (f.a * invZ[i] + f.b)));
-  for (let iter = 0; fit && iter < 4; iter++) {
-    const res = residuals(fit);
-    const keep = Math.max(2, Math.floor(invZ.length * 0.6));
-    idx = res.map((_, i) => i).sort((p, q) => res[p] - res[q]).slice(0, keep);
+  // The kept share shrinks each pass so that, with most of the wall hidden, the
+  // line settles onto the clear wall (the final pass below re-admits all of it).
+  const KEEP = [0.5, 0.4, 0.3, 0.25, 0.2, 0.2];
+  for (let iter = 0; fit && iter < KEEP.length; iter++) {
+    idx = lowest(signed(fit), Math.floor(n * KEEP[iter]));
     fit = lineFit(invZ, model, idx) ?? fit;
   }
   if (!fit || !(fit.a > 0)) return mismatch;
-  const { a, b } = fit;
   // A fit whose slope explains none of the data's spread (e.g. a flat map) is no fit.
   const span = Math.max(...invZ) - Math.min(...invZ);
   const mRange = Math.max(...model) - Math.min(...model);
-  if (!(a * span > 1e-3 * mRange) || !(mRange > 0)) return mismatch;
+  if (!(fit.a * span > 1e-3 * mRange) || !(mRange > 0)) return mismatch;
 
-  const res = residuals(fit);
-  const rms = Math.sqrt(idx.reduce((s, i) => s + res[i] * res[i], 0) / idx.length);
+  // Final symmetric pass: keep what lies within 3 robust sigmas of the kept set, refit once.
+  const floor = 1e-4 * mRange;
+  const keptAbs = idx.map((i) => Math.abs(signed(fit!)[i])).sort((p, q) => p - q);
+  const sigma = 1.4826 * keptAbs[Math.floor(keptAbs.length / 2)];
+  const limit = Math.max(3 * sigma, floor);
+  const all = signed(fit);
+  const kept = all.map((r, i) => (Math.abs(r) <= limit ? i : -1)).filter((i) => i >= 0);
+  if (kept.length >= 2) fit = lineFit(invZ, model, kept) ?? fit;
+  if (!(fit.a > 0)) return mismatch;
+  const { a, b } = fit;
+  const res = signed(fit).map(Math.abs);
+  const rms = Math.sqrt(kept.reduce((s, i) => s + res[i] * res[i], 0) / Math.max(1, kept.length));
   let inliers = 0;
-  for (const r of res) if (r <= 2 * rms) inliers++;
-  const inlierShare = inliers / res.length;
+  for (const r of res) if (r <= Math.max(2 * rms, floor)) inliers++;
+  const inlierShare = inliers / n;
 
   const mask = emptyMask(size);
   for (let y = 0; y < size.height; y++) {

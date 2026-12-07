@@ -106,3 +106,35 @@ describe('fitForeground', () => {
     expect(fitForeground(flat, cam, room, photo).ok).toBe(false);
   });
 });
+
+describe('fitForeground under heavy occlusion', () => {
+  const wallRows: number[] = [];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!Number.isNaN(trueZ(x + 0.5, y + 0.5))) wallRows.push(y);
+
+  // Everything at or below the cut row sits 40" in front of the wall; plus the chandelier blob.
+  function check(share: number) {
+    const cut = wallRows[Math.floor(wallRows.length * (1 - share))];
+    const occ = (x: number, y: number) => y >= cut || inBlob(x, y);
+    const data = new Float32Array(W * H).fill(0.2);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const z = trueZ(x + 0.5, y + 0.5);
+      if (!Number.isNaN(z)) data[y * W + x] = 3000 / (occ(x, y) ? z - 40 : z) + 0.2;
+    }
+    const r = fitForeground({ width: W, height: H, data }, cam, room, photo);
+    if (!r.ok) throw new Error(r.reason);
+    expect(Math.abs(r.a - 3000) / 3000).toBeLessThan(0.03);
+    expect(Math.abs(r.b - 0.2)).toBeLessThan(0.05);
+    let occN = 0, occOn = 0, clrN = 0, clrOn = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (Number.isNaN(trueZ(x + 0.5, y + 0.5))) continue;
+      const on = r.mask.data[y * W + x] === 255;
+      if (occ(x, y)) { occN++; if (on) occOn++; } else { clrN++; if (on) clrOn++; }
+    }
+    expect(occOn / occN).toBeGreaterThan(0.9);
+    expect(clrOn / clrN).toBeLessThan(0.02);
+  }
+
+  it('holds with about 55% of the wall occluded', () => check(0.55));
+  it('holds with about 70% of the wall occluded', () => check(0.7));
+});
+
