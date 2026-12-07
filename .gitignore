@@ -7,3 +7,4 @@ dist/
 *.heic
 .superpowers/
 .DS_Store
+photos/
