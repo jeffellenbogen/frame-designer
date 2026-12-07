@@ -155,8 +155,10 @@ export function mountApp(root: HTMLElement): void {
   viewport.onMove = (id, p) => {
     const f = project.frames.find(x => x.id === id);
     if (!f) return;
+    const wallChanged = !!p.wall && p.wall !== (f.placement.wall === 'left' ? 'left' : 'right');
     f.placement = { ...f.placement, x: p.x, y: p.y, ...(p.wall ? { wall: p.wall } : {}) };
     commit();
+    if (wallChanged) rebuildLeft(); // so the Wall select reads the new wall
   };
 
   // ---------- state flow ----------
