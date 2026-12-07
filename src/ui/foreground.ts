@@ -101,8 +101,9 @@ export function createForegroundController(deps: ForegroundDeps) {
   let lineEl: HTMLElement | null = null;
   let depthCache: { photoKey: string; depth: DepthMap } | null = null; // the latest model output, this session
   let auto: { key: string; sig: string } | null = null;  // the mask this session fitted itself, and its camera
+  let fitted: { photoKey: string; sig: string } | null = null; // the camera last fitted from the cache, ok or not
   let refit: { sig: string; timer: ReturnType<typeof setTimeout> } | null = null;
-  let refitting = false;
+  let fitting = false;
 
   const current = (p: Project, photoKey: string) => deps.project() === p && p.room?.photo.key === photoKey;
 
@@ -166,21 +167,26 @@ export function createForegroundController(deps: ForegroundDeps) {
   }
 
   /**
-   * Stores a mask and attaches it to `p` if it still shows `photoKey`; false when dropped (the orphan
-   * blob is pruned later). `autoSig` is the camera an auto-fitted mask was made with; pass null for a
-   * mask the user made (Task 7's Save), which is then never refitted automatically.
+   * Stores a mask and attaches it to `p` if it still shows `photoKey` and, unless `from` is undefined,
+   * still has the mask `from` (so an auto fit never overwrites a mask saved meanwhile). False when
+   * dropped; the orphan blob is pruned later. `autoSig` is the camera an auto-fitted mask was made
+   * with, or null for a mask the user made, which is then never refitted automatically.
    */
-  async function attach(p: Project, photoKey: string, mask: MaskImage, autoSig: string | null): Promise<boolean> {
+  async function attach(p: Project, photoKey: string, mask: MaskImage, autoSig: string | null, from?: string | null): Promise<boolean> {
     const key = await deps.photos.put(await toPng(mask));
-    if (!current(p, photoKey) || !p.room) return false;
+    if (!current(p, photoKey) || !p.room || (from !== undefined && p.room.mask !== from)) return false;
     p.room.mask = key;
     loaded = asLoaded(key, mask);
     auto = autoSig === null ? null : { key, sig: autoSig };
+    runs.delete(photoKey);
     deps.changed();
     sync();
+    update();
     prunePhotosFor(deps.store, deps.photos, key);
     return true;
   }
+
+  const failure = (e: unknown): ForegroundStatus => ({ state: 'failed', message: e instanceof Error && e.message ? e.message : FAILED });
 
   async function detect(p: Project, room: RoomSetup): Promise<void> {
     const photoKey = room.photo.key;
@@ -188,16 +194,17 @@ export function createForegroundController(deps: ForegroundDeps) {
     setRun(photoKey, { state: 'detecting' });
     try {
       const depth = await depthFor(photoKey);
-      if (current(p, photoKey) && p.room) {
+      if (current(p, photoKey) && p.room && p.room.mask === null) {
+        fitted = { photoKey, sig: cameraSig(p.room) };
         const r = fitNow(p.room, depth);
-        if (await attach(p, photoKey, r.mask, r.sig)) { setRun(photoKey, null); return; }
+        if (await attach(p, photoKey, r.mask, r.sig, null)) return;
       }
-      // Dropped: the project or its photo changed meanwhile. Start again for whatever is open now.
+      // Dropped: the project, its photo or its mask changed meanwhile. Start again for whatever is open now.
       tried.delete(photoKey);
       setRun(photoKey, null);
       sync();
     } catch (e) {
-      setRun(photoKey, { state: 'failed', message: e instanceof Error && e.message ? e.message : FAILED });
+      setRun(photoKey, failure(e));
     }
   }
 
@@ -206,44 +213,64 @@ export function createForegroundController(deps: ForegroundDeps) {
     refit = null;
   }
 
-  /** True when the open room's mask is this session's auto fit, its depth is cached, and the camera moved. */
-  function needsRefit(room: RoomSetup | null): room is RoomSetup {
-    return !!room && !!auto && room.mask === auto.key && depthCache?.photoKey === room.photo.key
-      && cameraSig(room) !== auto.sig && isRoomSolved(room);
+  /**
+   * True when the cached depth map should be fitted again to the open room's camera: the room is
+   * calibrated, its camera hasn't been fitted yet, and either its mask is this session's auto fit
+   * from another camera (a refit), or it has no mask because the last fit failed (a retry).
+   */
+  function needsFit(room: RoomSetup | null): room is RoomSetup {
+    if (!room || depthCache?.photoKey !== room.photo.key) return false;
+    const sig = cameraSig(room);
+    if (fitted?.photoKey === room.photo.key && fitted.sig === sig) return false;
+    const refitting = !!auto && room.mask === auto.key && sig !== auto.sig;
+    const retrying = room.mask === null && runs.get(room.photo.key)?.state === 'failed';
+    return (refitting || retrying) && isRoomSolved(room);
   }
 
   /** Debounced: dragging calibration lines refits once they settle. */
-  function scheduleRefit(room: RoomSetup | null): void {
-    if (!needsRefit(room)) { cancelRefit(); return; }
+  function scheduleFit(room: RoomSetup | null): void {
+    if (!needsFit(room)) { cancelRefit(); return; }
     const sig = cameraSig(room);
-    if (refitting || refit?.sig === sig) return;
+    if (fitting || refit?.sig === sig) return;
     cancelRefit();
-    refit = { sig, timer: setTimeout(() => { refit = null; void runRefit(); }, REFIT_MS) };
+    refit = { sig, timer: setTimeout(() => { refit = null; void runFit(); }, REFIT_MS) };
   }
 
-  async function runRefit(): Promise<void> {
+  /** Fits the cached depth map to the current camera. On failure the old mask stays, with a failed status. */
+  async function runFit(): Promise<void> {
     const p = deps.project();
     const room = p.room;
-    if (!needsRefit(room) || !depthCache) return;
-    const was = auto;
-    refitting = true;
+    if (!needsFit(room) || !depthCache) return;
+    const photoKey = room.photo.key, from = room.mask;
+    fitted = { photoKey, sig: cameraSig(room) }; // this camera, captured before any await
+    fitting = true;
     try {
       const r = fitNow(room, depthCache.depth);
-      await attach(p, room.photo.key, r.mask, r.sig);
-    } catch {
-      // Keep the current mask, and don't retry this same camera.
-      if (auto === was && was) auto = { key: was.key, sig: cameraSig(room) };
+      await attach(p, photoKey, r.mask, r.sig, from);
+    } catch (e) {
+      if (current(p, photoKey) && p.room?.mask === from) setRun(photoKey, failure(e));
     } finally {
-      refitting = false;
+      fitting = false;
       sync();
     }
+  }
+
+  /**
+   * Stores a mask the user made (Task 7's brush editor) for the open room: sets `room.mask`, shows it,
+   * prunes the old key, and clears the auto record so it is never refitted. Rejects if storing fails.
+   */
+  async function saveEdited(mask: MaskImage): Promise<void> {
+    const p = deps.project();
+    if (!p.room) return;
+    cancelRefit();
+    await attach(p, p.room.photo.key, mask, null);
   }
 
   /** Cheap; runs on every refresh. */
   function sync(): void {
     const p = deps.project();
     const room = p.room;
-    scheduleRefit(room);
+    scheduleFit(room);
     if (!room) { show(null); return; }
     if (room.mask) { load(room, room.mask); return; }
     show(null);
@@ -253,16 +280,24 @@ export function createForegroundController(deps: ForegroundDeps) {
   function status(): ForegroundStatus {
     const room = deps.project().room;
     if (!room) return NONE;
+    const run = runs.get(room.photo.key);
+    // A failed refit keeps showing the old auto mask, but says it failed.
+    if (run?.state === 'failed' && room.mask && room.mask === auto?.key) return run;
     if (room.mask) {
       if (loaded?.key === room.mask) return loaded.found ? { state: 'ready' } : NONE;
       return unreadable.has(room.mask) ? NONE : { state: 'detecting' }; // still loading
     }
-    return runs.get(room.photo.key) ?? NONE;
+    return run ?? NONE;
   }
 
   function retry(): void {
     const room = deps.project().room;
     if (!room) return;
+    fitted = null;
+    if (room.mask) {
+      if (needsFit(room)) { cancelRefit(); void runFit(); } // a failed refit: fit again now
+      return;
+    }
     tried.delete(room.photo.key);
     runs.delete(room.photo.key);
     sync();
@@ -278,5 +313,5 @@ export function createForegroundController(deps: ForegroundDeps) {
   /** Opens the brush editor (Task 7). */
   function edit(): void { /* placeholder until the editor exists */ }
 
-  return { sync, status, edit, line };
+  return { sync, status, edit, line, saveEdited };
 }

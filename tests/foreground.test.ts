@@ -265,8 +265,8 @@ describe('foreground controller', () => {
     expect(t.codec.toPng).toHaveBeenCalledTimes(1);
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    nudge(p, 0.1); t.fg.sync(); vi.advanceTimersByTime(REFIT_MS / 2);
-    nudge(p, 0.1); t.fg.sync(); vi.advanceTimersByTime(REFIT_MS - 1);
+    nudge(p, 1); t.fg.sync(); vi.advanceTimersByTime(REFIT_MS / 2);
+    nudge(p, 1); t.fg.sync(); vi.advanceTimersByTime(REFIT_MS - 1);
     expect(t.codec.toPng).toHaveBeenCalledTimes(1); // still debouncing
     t.fg.sync(); vi.advanceTimersByTime(1);
     vi.useRealTimers();
@@ -294,7 +294,7 @@ describe('foreground controller', () => {
     const own = { ...t.codec.toPng.mock.calls[0][0] };
     p.room!.mask = await t.photos.put(await t.codec.toPng(own)); // e.g. saved from the brush editor
     const mine = p.room!.mask;
-    await settle(t, [() => nudge(p, 0.1)], REFIT_MS * 2);
+    await settle(t, [() => nudge(p, 2)], REFIT_MS * 2);
     expect(p.room!.mask).toBe(mine);
     expect(t.codec.toPng).toHaveBeenCalledTimes(2); // only the two above
   });
@@ -312,7 +312,7 @@ describe('foreground controller', () => {
     fresh.sync();
     await flush();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    nudge(p, 0.1); fresh.sync(); vi.advanceTimersByTime(REFIT_MS * 2);
+    nudge(p, 2); fresh.sync(); vi.advanceTimersByTime(REFIT_MS * 2);
     vi.useRealTimers();
     await flush();
     expect(p.room!.mask).toBe(key);
@@ -353,5 +353,95 @@ describe('foreground controller', () => {
     give(null);
     await flush();
     expect(t.fg.status()).toEqual({ state: 'none' });
+  });
+
+  /** Lines from a quite different camera: they solve, but the truth depth map doesn't fit them. */
+  const wrongLines = () => projectLines(lookCamera([60, 50, 130], [25, 45, 20], 0, 125, W, H));
+
+  /** Holds the next photos.put until `release()`. */
+  function gatePut(t: ReturnType<typeof setup>): { release: () => void } {
+    const put = t.photos.put.bind(t.photos);
+    let release = () => {};
+    t.photos.put = (b) => new Promise((r) => { release = () => r(put(b)); });
+    return { release: () => release() };
+  }
+
+  async function detected() {
+    const p = roomProject();
+    const t = setup(p);
+    t.fg.sync();
+    await flush();
+    return { p, t, old: p.room!.mask! };
+  }
+
+  it('a refit that fails keeps the old mask but says it failed, with Try again', async () => {
+    const { p, t, old } = await detected();
+    await settle(t, [() => { p.room!.lines = wrongLines(); }], REFIT_MS);
+    expect(p.room!.mask).toBe(old);
+    expect(t.viewport.setForeground.mock.calls.at(-1)?.[0]?.key).toBe(old);
+    expect(t.fg.status()).toEqual({ state: 'failed', message: "The depth model's result doesn't match the walls." });
+    const line = t.fg.line();
+    expect([...line.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Try again']);
+    expect(t.codec.toPng).toHaveBeenCalledTimes(1);
+
+    // the camera that failed isn't retried, but a corrected one is
+    await settle(t, [() => {}], REFIT_MS * 2);
+    expect(t.fg.status().state).toBe('failed');
+    await settle(t, [() => { p.room!.lines = projectLines(truthCam); nudge(p, 1); }], REFIT_MS);
+    expect(t.fg.status()).toEqual({ state: 'ready' });
+    expect(p.room!.mask).not.toBe(old);
+    expect(rejections).toEqual([]);
+  });
+
+  it('drops a refit when the project switches while it is being stored', async () => {
+    const { p, t, old } = await detected();
+    const gate = gatePut(t);
+    await settle(t, [() => nudge(p, 1)], REFIT_MS);
+    expect(t.codec.toPng).toHaveBeenCalledTimes(2); // the refit ran and is storing
+    t.switchTo(defaultProject('wall'));
+    t.fg.sync();
+    gate.release();
+    await flush();
+    expect(p.room!.mask).toBe(old);
+    expect(t.changed).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops a refit when the room's mask changed while it was being stored", async () => {
+    const { p, t } = await detected();
+    const gate = gatePut(t);
+    await settle(t, [() => nudge(p, 1)], REFIT_MS);
+    expect(t.codec.toPng).toHaveBeenCalledTimes(2); // the refit ran and is storing
+    p.room!.mask = 'saved-by-brush';
+    gate.release();
+    await flush();
+    expect(p.room!.mask).toBe('saved-by-brush');
+    expect(t.changed).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a first detection whose fit failed when the lines change, from the cached depth', async () => {
+    const p = roomProject();
+    p.room!.lines = wrongLines();
+    const t = setup(p, async () => synthDepth(truthCam));
+    t.fg.sync();
+    await flush();
+    expect(t.fg.status().state).toBe('failed');
+    expect(p.room!.mask).toBeNull();
+    await settle(t, [() => { p.room!.lines = projectLines(truthCam); }], REFIT_MS);
+    expect(t.estimate).toHaveBeenCalledTimes(1);
+    expect(p.room!.mask).toBeTruthy();
+    expect(t.fg.status()).toEqual({ state: 'ready' });
+  });
+
+  it('saveEdited stores a hand-made mask that is never refitted', async () => {
+    const { p, t, old } = await detected();
+    const mine = { ...t.codec.toPng.mock.calls[0][0] };
+    await t.fg.saveEdited(mine);
+    await flush();
+    const key = p.room!.mask!;
+    expect(key).not.toBe(old);
+    expect(t.photos.blobs.has(old)).toBe(false);
+    expect(t.viewport.setForeground.mock.calls.at(-1)?.[0]?.key).toBe(key);
+    await settle(t, [() => nudge(p, 1)], REFIT_MS * 2);
+    expect(p.room!.mask).toBe(key);
   });
 });
