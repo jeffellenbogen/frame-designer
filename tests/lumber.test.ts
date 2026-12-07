@@ -36,6 +36,32 @@ describe('planLumber', () => {
     expect(p.warnings).toEqual([]);
   });
 
+  it('places each piece along its strip for the reference case', () => {
+    const p = planLumber(cutFor(), [board()], allow, 'auto', 1);
+    const [s0, s1] = p.sticks;
+    expect(s0.offset).toBe(0);
+    expect(s0.piecePositions.map((x) => x.name)).toEqual(['top', 'right', 'bottom']);
+    expect(s0.piecePositions[0].start).toBeCloseTo(4, 9);
+    expect(s0.piecePositions[0].longPoint).toBeCloseTo(23.75, 9);
+    expect(s0.piecePositions[1].start).toBeCloseTo(27.92678, 5);
+    expect(s0.piecePositions[1].longPoint).toBeCloseTo(27.75, 9);
+    expect(s0.piecePositions[2].start).toBeCloseTo(55.85355, 5);
+    expect(s1.offset).toBe(0);
+    expect(s1.piecePositions).toHaveLength(1);
+    expect(s1.piecePositions[0]).toMatchObject({ name: 'left' });
+    expect(s1.piecePositions[0].start).toBeCloseTo(4, 9);
+    expect(s1.piecePositions[0].longPoint).toBeCloseTo(27.75, 9);
+  });
+
+  it('offsets a second stick on the same strip by the first rough length', () => {
+    const p = planLumber(cutFor(defaultFrame(), 2), [board({ length: 120, width: 1.75 })], allow, 'face', 2);
+    expect(p.enough).toBe(true);
+    expect(p.sticks).toHaveLength(2);
+    expect(p.sticks[1].strip).toBe(0);
+    expect(p.sticks[1].offset).toBeCloseTo(p.sticks[0].roughLength, 9);
+    expect(p.sticks[1].piecePositions[0].start).toBeCloseTo(p.sticks[0].roughLength + 4, 9);
+  });
+
   it('prefers edge orientation on an 8/4 board when auto', () => {
     const p = planLumber(cutFor(), [board({ nominal: '8/4', roughThickness: 2.0 })], allow, 'auto', 1);
     expect(p.enough).toBe(true);

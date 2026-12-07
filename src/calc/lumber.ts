@@ -3,7 +3,17 @@ import { stickSpan, type CutList, type PieceName } from './cutList';
 import { formatInches } from '../units';
 
 export type Orientation = 'face' | 'edge';
-export interface PlannedStick { boardId: string; boardCopy: number; strip: number; pieces: PieceName[]; finalLength: number; roughLength: number }
+/** Where a piece lies along its strip: `start` is the long-point end nearest the strip start, in inches. */
+export interface PiecePosition { name: PieceName; start: number; longPoint: number }
+/**
+ * One stick's place on a strip. `offset` is where its rough blank starts along the strip;
+ * `piecePositions` are measured from the strip start (half the length allowance, then end trim,
+ * then the pieces separated by kerf·√2).
+ */
+export interface PlannedStick {
+  boardId: string; boardCopy: number; strip: number; pieces: PieceName[]; finalLength: number; roughLength: number;
+  offset: number; piecePositions: PiecePosition[];
+}
 export interface Leftover { boardId: string; boardCopy: number; widthLeft: number; stripLengthLeft: number[] }
 export interface LumberPlan {
   enough: boolean; orientation: Orientation | null; requiredThickness: number; stripWidth: number;
@@ -60,10 +70,18 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
     const rough = roughLen(group);
     const strip = strips.find((s) => s.remaining >= rough - EPS);
     if (!strip) return false;
+    const offset = strip.board.length - strip.remaining;
     strip.remaining -= rough;
+    const piecePositions: PiecePosition[] = [];
+    let at = offset + allow.length / 2 + allow.endTrim;
+    for (const name of group) {
+      const longPoint = cut.pieces.find((p) => p.name === name)!.longPoint;
+      piecePositions.push({ name, start: at, longPoint });
+      at += longPoint + allow.sawKerf * Math.SQRT2;
+    }
     plan.sticks.push({
       boardId: strip.board.id, boardCopy: strip.copy, strip: strip.index, pieces: group,
-      finalLength: rough - allow.length, roughLength: rough,
+      finalLength: rough - allow.length, roughLength: rough, offset, piecePositions,
     });
     return true;
   }
