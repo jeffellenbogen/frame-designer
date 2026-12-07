@@ -86,18 +86,22 @@ export function fitForeground(
 
   const n = invZ.length;
   const signed = (f: { a: number; b: number }) => model.map((m, i) => m - (f.a * invZ[i] + f.b));
-  const lowest = (res: number[], keep: number) =>
-    res.map((_, i) => i).sort((p, q) => res[p] - res[q]).slice(0, Math.max(2, keep));
+  // Ranks [lo, hi) of the signed residuals, lowest first.
+  const band = (res: number[], lo: number, hi: number) =>
+    res.map((_, i) => i).sort((p, q) => res[p] - res[q]).slice(lo, Math.max(lo + 2, hi));
 
   // Occluders are always closer, so their residual is positive and the wall is the
-  // lower envelope: trim one-sided, keeping the samples with the smallest signed residual.
+  // lower envelope: trim the positive side hard. The most negative 10% is dropped too,
+  // since samples that see beyond the wall (openings, or a slightly off camera at the
+  // wall edges) would otherwise capture the fit.
   let idx = invZ.map((_, i) => i);
   let fit = lineFit(invZ, model, idx);
   // The kept share shrinks each pass so that, with most of the wall hidden, the
   // line settles onto the clear wall (the final pass below re-admits all of it).
-  const KEEP = [0.5, 0.4, 0.3, 0.25, 0.2, 0.2];
+  const DROP_LOW = 0.1;
+  const KEEP = [0.5, 0.4, 0.3, 0.25, 0.2, 0.2, 0.2, 0.2];
   for (let iter = 0; fit && iter < KEEP.length; iter++) {
-    idx = lowest(signed(fit), Math.floor(n * KEEP[iter]));
+    idx = band(signed(fit), Math.floor(n * DROP_LOW), Math.floor(n * KEEP[iter]));
     fit = lineFit(invZ, model, idx) ?? fit;
   }
   if (!fit || !(fit.a > 0)) return mismatch;
