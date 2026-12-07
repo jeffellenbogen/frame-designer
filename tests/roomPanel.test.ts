@@ -52,6 +52,15 @@ describe('room panel', () => {
     expect(walls).toBe('Walls: 92 1/2" tall · left 144" · right 94"');
   });
 
+  it('shows the foreground line under the status only once calibrated', () => {
+    const cam = lookCamera([80, 62, 110], [20, 48, 25], 0.03, 1000, W, H);
+    const line = () => { const p = document.createElement('p'); p.className = 'room-foreground'; p.textContent = 'Foreground: detected'; return p; };
+    const calibrated = renderRoomPanel({ project: roomProject(projectLines(cam)), choosePhoto: vi.fn(), calibrate: vi.fn(), foreground: line() });
+    expect(calibrated.querySelector('.room-status + .room-foreground')?.textContent).toBe('Foreground: detected');
+    const not = renderRoomPanel({ project: roomProject(), choosePhoto: vi.fn(), calibrate: vi.fn(), foreground: line() });
+    expect(not.querySelector('.room-foreground')).toBeNull();
+  });
+
   it('asks before replacing a photo that has calibration lines', () => {
     const cam = lookCamera([80, 62, 110], [20, 48, 25], 0.03, 1000, W, H);
     const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);

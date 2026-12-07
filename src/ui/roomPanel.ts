@@ -15,6 +15,8 @@ export interface RoomPanelDeps {
   calibrate: () => void;          // opens the calibrator
   /** The decoded room photo for the thumbnail, once loaded. */
   photo?: HTMLCanvasElement | null;
+  /** The foreground status line, shown once the room is calibrated. */
+  foreground?: HTMLElement | null;
 }
 
 const HINT = 'A photo of the corner where the art will hang. Measure the wall height and both wall widths first.';
@@ -89,6 +91,7 @@ export function renderRoomPanel(deps: RoomPanelDeps): HTMLElement {
     thumbnail(deps.photo),
     el('p', 'room-walls', `Walls: ${formatInches(room.wallHeight)} tall · left ${formatInches(room.leftWidth)} · right ${formatInches(room.rightWidth)}`),
     el('p', `room-status${ok ? ' ok' : ''}`, ok ? `Calibrated · scale from ${formatInches(room.wallHeight)} wall height` : 'Not calibrated yet'),
+    ...(ok && deps.foreground ? [deps.foreground] : []),
     actions,
   );
 }
@@ -101,6 +104,8 @@ export interface RoomControllerDeps {
   /** The room changed: recompute, refresh and save now. */
   changed: () => void;
   error: (message: string) => void;
+  /** Renders the live foreground status line (see ./foreground). */
+  foreground?: { line(): HTMLElement };
 }
 
 /** Owns the room photo: picking, loading into the viewport, calibrating, and the left-panel section. */
@@ -143,6 +148,7 @@ export function createRoomController(deps: RoomControllerDeps) {
     panelEl = renderRoomPanel({
       project: p, choosePhoto: () => file.click(), calibrate: () => void calibrate(),
       photo: cache && cache.key === p.room?.photo.key ? cache.canvas : null,
+      foreground: p.room && isRoomSolved(p.room) ? deps.foreground?.line() : null,
     });
     return panelEl;
   }

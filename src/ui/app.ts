@@ -9,6 +9,7 @@ import { Closeup, type CloseupView } from '../scene/closeup';
 import { APP_VERSION } from '../version';
 import { formatSize } from '../units';
 import { createRoomController, stageHintText, viewChoices } from './roomPanel';
+import { createForegroundController } from './foreground';
 import { button, el, inchField, section, swatchField } from './fields';
 import { renderFrameForm, type FrameForm } from './frameForm';
 import { openShopSheetView } from './shopSheet';
@@ -121,9 +122,9 @@ export function mountApp(root: HTMLElement): void {
   const stageHint = el('div', 'stage-hint');
   stage.append(viewportHost, views.el, stageHint);
   const viewport = new Viewport(viewportHost);
-  const room = createRoomController({
-    project: () => project, photos, store, viewport, error: showBanner, changed: () => { recompute(); refresh(); flushSave(); },
-  });
+  const changed = () => { recompute(); refresh(); flushSave(); };
+  const foreground = createForegroundController({ project: () => project, photos, store, viewport, changed });
+  const room = createRoomController({ project: () => project, photos, store, viewport, error: showBanner, changed, foreground });
 
   // right panel
   const closeupHost = el('div', 'closeup');
@@ -198,6 +199,7 @@ export function mountApp(root: HTMLElement): void {
     stageHint.textContent = stageHintText(project);
     syncViews();
     room.sync();
+    foreground.sync();
   }
 
   /** View buttons follow the mode; a new set starts on its default view. */
