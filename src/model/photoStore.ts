@@ -17,6 +17,18 @@ export function claimPhotos(...keys: (string | null | undefined)[]): void {
   for (const k of keys) if (k) unclaimed.delete(k);
 }
 
+/** Keys the open project's undo history can still bring back; never removed while held. */
+let held = new Set<string>();
+
+/** Replace the held set (the photos and outlines in the undo history). */
+export function holdPhotos(keys: Iterable<string>): void {
+  held = new Set(keys);
+}
+
+export function isPhotoHeld(key: string): boolean {
+  return held.has(key);
+}
+
 const DB_NAME = 'frame-designer-photos';
 const STORE = 'photos';
 
@@ -75,7 +87,7 @@ export function createPhotoStore(factory: IDBFactory = indexedDB): PhotoStore {
 
 /**
  * Removes every stored photo no project references and that isn't still unclaimed from this
- * session; returns how many were removed. Keys are listed before `referenced` is read, and each key
+ * session or held by undo; returns how many were removed. Keys are listed before `referenced` is read, and each key
  * is checked again just before it goes, so a photo saved into a project meanwhile is kept.
  */
 export async function prunePhotos(photos: PhotoStore, referenced: () => Set<string>): Promise<number> {
@@ -84,7 +96,7 @@ export async function prunePhotos(photos: PhotoStore, referenced: () => Set<stri
   claimPhotos(...used);
   let n = 0;
   for (const k of stored) {
-    if (used.has(k) || unclaimed.has(k) || referenced().has(k)) continue;
+    if (used.has(k) || unclaimed.has(k) || held.has(k) || referenced().has(k)) continue;
     await photos.remove(k);
     n++;
   }

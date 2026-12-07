@@ -470,3 +470,6 @@ body {
   .sheet-verdict.short { color: #000; }
   .sheet-errors { color: #000; border-color: #000; }
 }
+
+.undo-buttons { display: flex; gap: 2px; }
+.undo-buttons .btn:disabled { opacity: .4; cursor: default; }

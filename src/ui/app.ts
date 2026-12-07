@@ -13,6 +13,7 @@ import { createForegroundController } from './foreground';
 import { button, el, inchField, section, swatchField } from './fields';
 import { renderFrameForm, type FrameForm } from './frameForm';
 import { openShopSheetView } from './shopSheet';
+import { createUndoController } from './undo';
 import { renderDerived, renderWarnings } from './derivedPanel';
 import {
   NEW_NAME, downloadFile, initialProject, isUsableProject, newProject, openProjectsDialog, rememberLast, safeFilename,
@@ -122,6 +123,11 @@ export function mountApp(root: HTMLElement): void {
   const stageHint = el('div', 'stage-hint');
   stage.append(viewportHost, views.el, stageHint);
   const viewport = new Viewport(viewportHost);
+  const undo = createUndoController({
+    project: () => project, flush: flushSave, pointerHost: viewportHost,
+    restore: p => { project = p; rebuild(); flushSave(); },
+  });
+  actions.prepend(undo.el);
   const changed = () => { recompute(); refresh(); flushSave(); };
   const foreground = createForegroundController({
     project: () => project, photos, store, viewport, changed, photo: (key) => room.photo(key), error: showBanner,
@@ -237,6 +243,7 @@ export function mountApp(root: HTMLElement): void {
   function flushSave(): void {
     clearTimeout(saveTimer);
     saveTimer = undefined;
+    undo.checkpoint();
     const r = store.save(project);
     if (r.ok) { banner.hidden = true; return; }
     showBanner(r.reason === 'quota' ? QUOTA_MSG : "Couldn't save to this browser. Export the project to keep a copy.");
@@ -256,6 +263,7 @@ export function mountApp(root: HTMLElement): void {
       project = p;
       rebuild();
       rememberLast(p.id);
+      undo.reset();
     } catch {
       project = prev;
       rebuild();
@@ -365,4 +373,5 @@ export function mountApp(root: HTMLElement): void {
     rebuild();
     showBanner("Couldn't open the last project; its saved data is damaged. Started a new one.");
   }
+  undo.reset();
 }

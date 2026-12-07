@@ -1,5 +1,5 @@
 import type { Project, RoomSetup } from '../model/types';
-import type { PhotoStore } from '../model/photoStore';
+import { isPhotoHeld, type PhotoStore } from '../model/photoStore';
 import { solveProjectRoom } from '../calc/calibration';
 import { fitForeground, type DepthMap } from '../calc/foreground';
 import { emptyMask, maskSize, maskToRGBA, rgbaToMask, type MaskImage } from '../calc/mask';
@@ -203,7 +203,7 @@ export function createForegroundController(deps: ForegroundDeps) {
 
   /** Deletes a superseded mask, unless the open room or a saved project still uses it (checked now, at delete time). */
   function dropMask(key: string): void {
-    if (deps.project().room?.mask === key || referencedPhotoKeys(deps.store).has(key)) return;
+    if (deps.project().room?.mask === key || isPhotoHeld(key) || referencedPhotoKeys(deps.store).has(key)) return;
     deps.photos.remove(key).catch(() => { /* best-effort */ });
   }
 
