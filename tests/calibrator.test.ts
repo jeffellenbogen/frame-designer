@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fitRect, toCanvas, toPhoto, hitHandle, loupeRect, extendToImage } from '../src/ui/calibratorDraw';
 import { openCalibrator } from '../src/ui/calibrator';
-import type { RoomSetup } from '../src/model/types';
+import type { RoomSetup, Segment } from '../src/model/types';
 import { lookCamera, projectLines } from './helpers/roomCamera';
 
 const W = 2560, H = 1920;
@@ -142,5 +142,96 @@ describe('calibration overlay', () => {
     expect(room.focal35).toBeNull();
     expect(lens.classList.contains('invalid')).toBe(false);
     expect(onChange).toHaveBeenCalled();
+  });
+});
+
+describe('calibration overlay interaction', () => {
+  // Stage box 2592 x 1952 with 16 px padding fits the 2560 x 1920 photo at scale 1, offset 16:
+  // canvas point = photo point + 16.
+  const OFF = 16;
+  const closers: (() => void)[] = [];
+  const makeRoom = (): RoomSetup => ({
+    photo: { key: 'p1', width: W, height: H },
+    wallHeight: 92.5, leftWidth: 144, rightWidth: 94, focal35: 14,
+    lines: {},
+  });
+  const open = (room: RoomSetup) => {
+    const onChange = vi.fn();
+    const photo = document.createElement('canvas');
+    photo.width = W; photo.height = H;
+    closers.push(openCalibrator({ room, photo, onChange }));
+    return onChange;
+  };
+  const canvas = () => document.querySelector<HTMLCanvasElement>('.cal-canvas')!;
+  const fire = (type: string, x: number, y: number) =>
+    canvas().dispatchEvent(new PointerEvent(type, { clientX: x + OFF, clientY: y + OFF, button: 0, pointerId: 1, bubbles: true }));
+  const drag = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    fire('pointerdown', from.x, from.y);
+    fire('pointermove', (from.x + to.x) / 2, (from.y + to.y) / 2);
+    fire('pointermove', to.x, to.y);
+    fire('pointerup', to.x, to.y);
+  };
+  const selectedName = () => document.querySelector('.cal-line.selected .cal-line-name')!.textContent;
+  const select = (i: number) => document.querySelectorAll<HTMLElement>('.cal-line')[i].click();
+
+  beforeEach(() => {
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => null);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(W + 2 * OFF);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(H + 2 * OFF);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, W + 2 * OFF, H + 2 * OFF));
+  });
+  afterEach(() => {
+    closers.splice(0).forEach((c) => c());
+    document.body.replaceChildren();
+    vi.restoreAllMocks();
+  });
+
+  it('draws a new segment for the selected line, saves once and moves to the next unset line', () => {
+    const room = makeRoom();
+    room.lines.leftFloor = [{ x: 100, y: 1600 }, { x: 900, y: 1500 }];
+    const onChange = open(room);
+    expect(selectedName()).toBe('Left wall · ceiling');
+    drag({ x: 200, y: 300 }, { x: 800, y: 400 });
+    expect(room.lines.leftCeiling).toEqual([{ x: 200, y: 300 }, { x: 800, y: 400 }]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(selectedName()).toBe('Right wall · ceiling');
+  });
+
+  it('discards a drag shorter than 10 photo px', () => {
+    const room = makeRoom();
+    const before: Segment = [{ x: 100, y: 300 }, { x: 900, y: 400 }];
+    room.lines.leftCeiling = [...before];
+    open(room);
+    select(0);
+    drag({ x: 1500, y: 1000 }, { x: 1506, y: 1004 }); // a new, too-short segment
+    expect(room.lines.leftCeiling).toEqual(before);
+    select(1); // unset line
+    drag({ x: 1500, y: 1000 }, { x: 1505, y: 1000 });
+    expect(room.lines.leftFloor).toBeUndefined();
+  });
+
+  it('starts the unset selected line at a corner shared with another line', () => {
+    const room = makeRoom();
+    const P = { x: 1300, y: 500 };
+    const left: Segment = [{ x: 300, y: 200 }, { ...P }];
+    room.lines.leftCeiling = [left[0], left[1]];
+    open(room);
+    select(2);
+    expect(selectedName()).toBe('Right wall · ceiling');
+    drag(P, { x: 2200, y: 300 });
+    expect(room.lines.rightCeiling).toEqual([P, { x: 2200, y: 300 }]);
+    expect(room.lines.leftCeiling).toEqual(left);
+  });
+
+  it('moves the endpoint of a set selected line', () => {
+    const room = makeRoom();
+    room.lines.rightCeiling = [{ x: 1300, y: 500 }, { x: 2200, y: 300 }];
+    room.lines.leftCeiling = [{ x: 300, y: 200 }, { x: 1300, y: 500 }];
+    const onChange = open(room);
+    select(2);
+    drag({ x: 2203, y: 302 }, { x: 2303, y: 352 }); // grab 3,2 px off the handle: the offset is kept
+    expect(room.lines.rightCeiling).toEqual([{ x: 1300, y: 500 }, { x: 2300, y: 350 }]);
+    expect(room.lines.leftCeiling).toEqual([{ x: 300, y: 200 }, { x: 1300, y: 500 }]);
+    expect(onChange).toHaveBeenCalledTimes(1);
   });
 });

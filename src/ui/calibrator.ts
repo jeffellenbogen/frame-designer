@@ -260,7 +260,9 @@ export function openCalibrator(deps: CalibratorDeps): () => void {
     e.preventDefault();
     pointerCss = cssPoint(e);
     const p = toPhoto(fit, pointerCss);
-    const hit = hitHandle(room.lines, p, HIT_RADIUS / fit.scale);
+    let hit = hitHandle(room.lines, p, HIT_RADIUS / fit.scale);
+    // Lines often share an end (both ceilings meet at the corner): an unset selected line starts there.
+    if (hit && hit.id !== selected && !room.lines[selected]) hit = null;
     if (hit) {
       const seg = room.lines[hit.id]!;
       selected = hit.id;
