@@ -79,3 +79,11 @@ export function conflictName(name: string, d: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${name} (conflict copy ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())})`;
 }
+
+/** Thrown by a sync job that stopped because its engine is no longer the live one (SyncDeps.alive). */
+export class SyncStopped extends Error {
+  constructor() {
+    super('Folder sync stopped: the folder was changed or disconnected.');
+    this.name = 'SyncStopped';
+  }
+}
