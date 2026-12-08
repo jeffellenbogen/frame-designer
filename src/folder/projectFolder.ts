@@ -16,6 +16,11 @@ export interface ProjectFolder {
   retire(dir: string, file?: string): Promise<void>;
   /** Moves every file of `from` into `to`. */
   renameDir(from: string, to: string): Promise<void>;
+  /**
+   * Removes `dir` only if it has no entry at all (rejects otherwise); nothing to do when it is missing.
+   * For an empty folder the app itself just made, never for owner files.
+   */
+  removeEmptyDir(dir: string): Promise<void>;
 }
 
 /** Callers never address the bin directly; only retire writes there. */
@@ -31,11 +36,18 @@ interface Entry { data: Blob; lastModified: number }
 
 export function memoryFolder(
   name = 'Frame Designer',
-): ProjectFolder & { failing: boolean; peekDeleted(path: string): Blob | null; deletedNames(): string[] } {
+): ProjectFolder & {
+  failing: boolean;
+  /** Test hook: when it returns true, write makes the folder (as the real one does) and then rejects. */
+  writeFails: ((dir: string, file: string) => boolean) | null;
+  peekDeleted(path: string): Blob | null;
+  deletedNames(): string[];
+} {
   const dirs = new Map<string, Map<string, Entry>>();
   const folder = {
     name,
     failing: false,
+    writeFails: null as ((dir: string, file: string) => boolean) | null,
     async listDirs() {
       guard();
       return [...dirs.keys()].filter((d) => d !== DELETED_DIR && !d.startsWith(`${DELETED_DIR}/`));
@@ -55,6 +67,7 @@ export function memoryFolder(
       refuseBin(dir);
       let d = dirs.get(dir);
       if (!d) dirs.set(dir, (d = new Map()));
+      if (folder.writeFails?.(dir, file)) throw new Error('Write failed');
       d.set(file, { data: asBlob(data), lastModified: Date.now() });
     },
     async retire(dir: string, file?: string) {
@@ -83,6 +96,14 @@ export function memoryFolder(
       if (dirs.has(to)) throw new Error(`"${to}" already exists`);
       dirs.set(to, d);
       dirs.delete(from);
+    },
+    async removeEmptyDir(dir: string) {
+      guard();
+      refuseBin(dir);
+      const d = dirs.get(dir);
+      if (!d) return;
+      if (d.size > 0) throw new Error(`"${dir}" is not empty`);
+      dirs.delete(dir);
     },
     /** Test peek into the bin: a path like "A room.jpg" (retired file) or "A/a.txt" (file in a retired folder). */
     peekDeleted(path: string) {
@@ -230,6 +251,13 @@ export function directoryFolder(handle: FileSystemDirectoryHandle): ProjectFolde
       const target = await handle.getDirectoryHandle(to, { create: true });
       await copyDir(d, target);
       await handle.removeEntry(from, { recursive: true });
+    },
+    async removeEmptyDir(dir) {
+      refuseBin(dir);
+      const d = await dirOf(dir, false);
+      if (!d) return;
+      if ((await names(d)).size > 0) throw new Error(`"${dir}" is not empty`);
+      await handle.removeEntry(dir); // never recursive: the browser refuses a folder that gained an entry
     },
   };
 }

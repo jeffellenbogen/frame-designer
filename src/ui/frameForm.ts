@@ -35,13 +35,18 @@ function artworkSection(f: FrameSpec, onChange: () => void, photos: PhotoStore):
   }, 'btn btn-quiet');
   const paint = () => {
     const key = f.art.imageKey;
+    const shown = (has: boolean) => {
+      thumb.classList.toggle('has-image', has);
+      thumb.textContent = has ? '' : 'No image — a neutral placeholder is shown';
+    };
     thumb.style.backgroundImage = '';
-    thumb.classList.toggle('has-image', !!key);
-    thumb.textContent = key ? '' : 'No image — a neutral placeholder is shown';
-    clear.hidden = !key;
+    shown(!!key);
+    clear.hidden = !key; // a key whose photo is missing can still be cleared
     if (key) {
       void artImageUrl(key).then(url => {
-        if (url && f.art.imageKey === key) thumb.style.backgroundImage = `url("${url}")`;
+        if (f.art.imageKey !== key) return;
+        if (url) thumb.style.backgroundImage = `url("${url}")`;
+        else shown(false); // the photo never arrived: the placeholder is what the frame shows
       });
     }
   };

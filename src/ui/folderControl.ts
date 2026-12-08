@@ -7,6 +7,8 @@ import { createFolderSync, type SyncReport } from '../folder/sync';
 import { clearSync, readSync, setRecord } from '../folder/syncState';
 import { conflictName } from '../folder/syncPlan';
 import { button, el } from './fields';
+import { q, readIds, writeIds } from './folderNotices';
+import { createAnnouncer } from './folderAnnounce';
 
 type Store = ReturnType<typeof createStore>;
 type Sync = ReturnType<typeof createFolderSync>;
@@ -24,8 +26,11 @@ export interface FolderControlDeps {
   handles?: typeof handleModule;
   /** Wraps a picked handle; tests pass a memory folder. */
   folderFor?: (h: FileSystemDirectoryHandle) => ProjectFolder;
-  /** Writes the open project's pending edits to the browser copy before a scan reads it. */
-  flush?: () => void;
+  /**
+   * Writes the open project's pending edits (or edits whose last save failed) to the browser copy before
+   * a scan reads it. False when that browser save failed: the edits are only in memory.
+   */
+  flush?: () => boolean | void;
 }
 
 /** The project's content apart from its save stamp. */
@@ -37,24 +42,6 @@ const editKey = (p: Project): string => JSON.stringify({ ...p, updatedAt: '', se
 const SKIP_KEY = 'fd:folder-skip';
 /** Projects deleted in the app while the folder wasn't connected: retired on the next connection. */
 const REMOVE_KEY = 'fd:folder-remove';
-
-function readIds(key: string): Set<string> {
-  try {
-    const v: unknown = JSON.parse(localStorage.getItem(key) ?? '[]');
-    return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function writeIds(key: string, ids: Set<string>): void {
-  try {
-    if (ids.size) localStorage.setItem(key, JSON.stringify([...ids]));
-    else localStorage.removeItem(key);
-  } catch { /* best-effort */ }
-}
-
-const q = (name: string) => `“${name || 'Untitled'}”`;
 
 /**
  * The project folder from the app's side: connecting, the header status, and when to sync and write.
@@ -82,16 +69,11 @@ export function createFolderControl(deps: FolderControlDeps) {
   const pending = new Set<string>();
   /** Per project, the edit key last saved, adopted, or seen at the start of a scan. */
   const known = new Map<string, string>();
-  /** Notices raised while a sync runs; shown together when it ends. */
-  const notes: string[] = [];
-  let syncing = false;
-  /** The open project's edits couldn't be kept as a conflict copy: don't replace them with the folder version. */
-  let held = false;
-
-  function note(text: string): void {
-    if (syncing) notes.push(text);
-    else deps.notify(text);
-  }
+  /** The app's flush; false when the browser save failed (a throw counts as failed). */
+  const flush = (): boolean => {
+    try { return deps.flush?.() !== false; } catch { return false; }
+  };
+  const news = createAnnouncer({ store, current: deps.current, reopen: deps.reopen, notify: deps.notify, flush });
 
   const status = el('span', 'folder-status');
   const label = el('span', 'folder-status-text');
@@ -134,59 +116,35 @@ export function createFolderControl(deps: FolderControlDeps) {
     render();
   }
 
-  function connectTo(hd: FileSystemDirectoryHandle): void {
-    if (!sync || handle !== hd) {
-      sync = createFolderSync({ folder: folderFor(hd), store, photos, skip: (id) => readIds(SKIP_KEY).has(id) });
-    }
+  /** A new engine for connection `g`: once gen moves on, its queued jobs stop without touching anything. */
+  function connectTo(hd: FileSystemDirectoryHandle, g: number): void {
+    sync = createFolderSync({
+      folder: folderFor(hd), store, photos, skip: (id) => readIds(SKIP_KEY).has(id), alive: () => g === gen,
+    });
     handle = hd;
     connected = true;
     broken = false;
     ready = false;
   }
 
-  /** Tells the owner once about imports and conflicts; reopens the open project if the folder changed it. */
-  function announce(r: SyncReport, before: Map<string, string>): void {
-    const name = (id: string) => store.list().find((s) => s.id === id)?.name ?? '';
-    const lines: string[] = [];
-    if (r.imported.length === 1) lines.push(`Added ${q(name(r.imported[0]))} from the folder.`);
-    else if (r.imported.length > 1) lines.push(`Added ${r.imported.length} projects from the folder: ${r.imported.map((id) => q(name(id))).join(', ')}.`);
-    for (const id of r.conflicts) {
-      const was = before.get(id) ?? name(id);
-      const copy = store.list().find((s) => !before.has(s.id) && s.name.startsWith(`${was} (conflict copy `))?.name
-        ?? conflictName(was, new Date());
-      lines.push(`Kept both versions of ${q(was)}: your changes are in ${q(copy)}.`);
-    }
-    const open = deps.current();
-    const changed = [...r.imported, ...r.updated, ...r.conflicts].includes(open.id);
-    // A pending save runs persist's stamp check now, keeping edits made during the scan as a conflict copy.
-    if (changed) try { deps.flush?.(); } catch { /* the browser save reports its own errors */ }
-    if (changed && held) {
-      lines.push(`Couldn't keep your changes to ${q(open.name)} as a copy, so the folder's newer version wasn't opened. Export the project to keep your changes.`);
-    }
-    lines.unshift(...notes.splice(0));
-    if (lines.length) deps.notify(lines.join(' '));
-    const p = changed && !held ? store.load(open.id) : null;
-    if (p) deps.reopen(p);
-  }
-
   async function runSync(): Promise<SyncReport | null> {
     const s = sync;
     const g = gen;
     if (!s || !connected) return null;
-    try { deps.flush?.(); } catch { /* the browser save reports its own errors */ }
+    // Edits whose browser save failed are not "known": a later stamp check keeps them as a copy or holds them.
     const cur = deps.current();
-    known.set(cur.id, editKey(cur));
+    if (flush()) known.set(cur.id, editKey(cur));
     const before = new Map(store.list().map((x) => [x.id, x.name]));
-    syncing = true;
+    const mine = news.begin(g);
     let report: SyncReport | null = null;
     try {
       report = await track(() => s.syncAll()).catch(() => null);
+      if (g !== gen || !report) { news.openStaleCopy(mine); }
       if (g !== gen) return report;
       broken = !report?.ok;
-      if (report) announce(report, before);
+      if (report) news.announce(report, before, mine);
     } finally {
-      syncing = false;
-      if (notes.length) deps.notify(notes.splice(0).join(' '));
+      news.end(mine);
     }
     render();
     return report;
@@ -226,6 +184,7 @@ export function createFolderControl(deps: FolderControlDeps) {
         removals.delete(id);
       } catch { /* tried again next connection */ }
     }
+    if (g !== gen) return null; // Change…/Disconnect cleared the list meanwhile: don't write it back
     writeIds(REMOVE_KEY, removals);
     const r = await runSync();
     if (g !== gen || !r?.ok) return r;
@@ -254,7 +213,7 @@ export function createFolderControl(deps: FolderControlDeps) {
     try { perm = await h.permission(hd, false); } catch { /* treated as needing a click */ }
     if (g !== gen) return;
     if (perm !== 'granted') { render(); return; }
-    connectTo(hd);
+    connectTo(hd, g);
     await firstSync(g);
   }
 
@@ -276,7 +235,7 @@ export function createFolderControl(deps: FolderControlDeps) {
     writeIds(REMOVE_KEY, new Set());
     writeIds(SKIP_KEY, new Set(store.list().map((s) => s.id)));
     sync = null;
-    connectTo(hd);
+    connectTo(hd, g);
     offer = true;
     render();
     try { await h.saveHandle(hd); } catch { /* remembered for this session only */ }
@@ -291,7 +250,7 @@ export function createFolderControl(deps: FolderControlDeps) {
     try { perm = await h.permission(hd, true); } catch { /* stays disconnected */ }
     if (g !== gen) return;
     if (perm !== 'granted') { connected = false; render(); return; }
-    connectTo(hd);
+    connectTo(hd, g);
     await firstSync(g);
   }
 
@@ -303,7 +262,7 @@ export function createFolderControl(deps: FolderControlDeps) {
     ready = false;
     broken = false;
     offer = false;
-    held = false;
+    news.clear();
     pending.clear();
     clearSync();
     writeIds(SKIP_KEY, new Set());
@@ -327,11 +286,14 @@ export function createFolderControl(deps: FolderControlDeps) {
     if (known.get(p.id) === editKey(p)) return null;
     const copy: Project = { ...structuredClone(p), id: crypto.randomUUID(), name: conflictName(p.name, new Date()) };
     const r = store.save(copy);
-    if (!r.ok) { held = true; return r; }
-    held = false;
+    if (!r.ok) { news.hold(p.id); return r; }
+    news.release(p.id);
     known.set(p.id, editKey(p));
     saved(copy);
-    note(`Kept both versions of ${q(p.name)}: your changes are in ${q(copy.name)}.`);
+    news.note(`Kept both versions of ${q(p.name)}: your changes are in ${q(copy.name)}.`);
+    // The running scan's announce reopens the project; otherwise nothing will, so open the copy now or
+    // every later edit to `p` (still on the old stamp) would make another copy.
+    news.copied(p, copy, gen);
     return r;
   }
 
@@ -355,6 +317,8 @@ export function createFolderControl(deps: FolderControlDeps) {
         p.updatedAt = stored.updatedAt; // same content: adopt the new stamp
       }
       if (stored && contentKey(stored) === contentKey(p)) return null;
+      // Only the selected frame changed: keep it in the browser, but it isn't an edit (no new stamp, no folder write).
+      if (stored && editKey(stored) === editKey(p)) return store.save(p, { keepStamp: true });
       const r = store.save(p);
       if (r.ok) { known.set(p.id, editKey(p)); saved(p); } // after store.save stamped updatedAt
       return r;
@@ -390,8 +354,8 @@ export function createFolderControl(deps: FolderControlDeps) {
     async putBack(id: string): Promise<void> {
       const s = sync;
       const g = gen;
-      if (!s || !connected) return;
-      await track(() => s.putBack(id)).catch(() => failed(g));
+      if (!s || !connected) throw new Error('The folder is not connected.');
+      await track(() => s.putBack(id)).catch((e: unknown) => { failed(g); throw e; });
     },
     /** The project was removed from the browser after going missing from the folder. */
     forget(id: string): void {

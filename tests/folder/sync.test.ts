@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { createFolderSync } from '../../src/folder/sync';
+import { createFolderSync, SyncStopped } from '../../src/folder/sync';
 import { readSync, writeSync, clearSync } from '../../src/folder/syncState';
 import { memoryFolder } from '../../src/folder/projectFolder';
 import { fromFolderJson, planFiles, toFolderJson } from '../../src/folder/format';
@@ -628,5 +628,374 @@ describe('folder sync', () => {
     expect(readSync().x.dir).toBe('D');
     clearSync();
     expect(readSync()).toEqual({});
+  });
+});
+
+describe('folder sync follow-ups', () => {
+  // A1: one bad project doesn't stop the rest.
+  it('a project whose photo cannot be read is skipped; the others still sync', async () => {
+    const env = setup();
+    const a = await roomProject(env, 'A');
+    const b = await roomProject(env, 'B');
+    await env.sync.save(a);
+    await env.sync.save(b);
+    await editDiskJson(env, 'A', (j) => { (j.wall as { width: number }).width = 301; });
+    await env.folder.write('A', 'room.jpg', new Blob(['changed in Finder'], { type: 'image/jpeg' }));
+    await editDiskJson(env, 'B', (j) => { (j.wall as { width: number }).width = 302; });
+    const recA = JSON.stringify(readSync()[a.id]);
+    const read = env.folder.read.bind(env.folder);
+    env.folder.read = async (dir, file) => {
+      if (dir === 'A' && file === 'room.jpg') throw new Error('NotReadableError');
+      return read(dir, file);
+    };
+    const r = await env.sync.syncAll();
+    env.folder.read = read;
+    expect(r.ok).toBe(true);
+    expect(r.updated).toEqual([b.id]);
+    expect(r.skipped).toEqual([{ dir: 'A', id: a.id, name: 'A', reason: 'read' }]);
+    expect(env.store.load(b.id)!.wall.width).toBe(302);
+    expect(env.store.load(a.id)!.wall.width).toBe(a.wall.width);
+    expect(JSON.stringify(readSync()[a.id])).toBe(recA);
+    expect((await diskJson(env, 'A')).project.wall.width).toBe(301); // left untouched
+    expect(r.missing).toEqual([]);
+  });
+
+  it('a folder that cannot be listed is skipped, and its project is not marked missing', async () => {
+    const env = setup();
+    const a = await roomProject(env, 'A');
+    const b = await roomProject(env, 'B');
+    await env.sync.save(a);
+    await env.sync.save(b);
+    await editDiskJson(env, 'B', (j) => { (j.wall as { width: number }).width = 302; });
+    const listFiles = env.folder.listFiles.bind(env.folder);
+    env.folder.listFiles = async (dir) => {
+      if (dir === 'A') throw new Error('denied');
+      return listFiles(dir);
+    };
+    const r = await env.sync.syncAll();
+    env.folder.listFiles = listFiles;
+    expect(r).toMatchObject({ ok: true, updated: [b.id], missing: [], skipped: [{ dir: 'A' }] });
+    expect(readSync()[a.id].missing).toBeFalsy();
+    expect(env.store.list()).toHaveLength(2);
+  });
+
+  it('a project.json that cannot be read is skipped', async () => {
+    const env = setup();
+    const a = await roomProject(env, 'A');
+    await env.sync.save(a);
+    const read = env.folder.read.bind(env.folder);
+    env.folder.read = async (dir, file) => {
+      if (dir === 'A' && file === 'project.json') throw new Error('NotReadableError');
+      return read(dir, file);
+    };
+    const r = await env.sync.syncAll();
+    env.folder.read = read;
+    expect(r).toMatchObject({ ok: true, missing: [], skipped: [{ dir: 'A' }] });
+    expect(readSync()[a.id].missing).toBeFalsy();
+  });
+
+  it('a folder project whose photo is missing and not stored is reported as skipped', async () => {
+    const env = setup();
+    const other = setup();
+    const p = await roomProject(other, 'Lost');
+    const files = planFiles(p, { [p.room!.photo.key]: 'image/jpeg', [p.room!.mask!]: 'image/png', [p.frames[0].art.imageKey!]: 'image/jpeg' });
+    await env.folder.write('Lost', 'project.json', toFolderJson(p, files));
+    await env.folder.write('Lost', 'outline.png', new Blob(['mask-bytes'], { type: 'image/png' }));
+    // room.jpg and the art file never arrived.
+    const r = await env.sync.syncAll();
+    expect(r).toMatchObject({ ok: true, imported: [], skipped: [{ dir: 'Lost', id: p.id, name: 'Lost' }] });
+    expect(env.store.list()).toHaveLength(0);
+    expect(readSync()[p.id]).toBeUndefined();
+  });
+
+  it('a project whose writes always fail is skipped; the others are written', async () => {
+    const env = setup();
+    const a = await roomProject(env, 'A');
+    const b = await roomProject(env, 'B');
+    const write = env.folder.write.bind(env.folder);
+    env.folder.write = async (dir, file, data) => {
+      if (dir === 'A') throw new Error('disk full');
+      return write(dir, file, data);
+    };
+    const r = await env.sync.syncAll();
+    env.folder.write = write;
+    expect(r.ok).toBe(true);
+    expect(r.written).toEqual([b.id]);
+    expect(r.skipped).toEqual([{ id: a.id, name: 'A', reason: 'write' }]);
+    expect(readSync()[a.id]).toBeUndefined();
+  });
+
+  // A2: generation guard.
+  it('a scan stops without changes once alive() turns false', async () => {
+    const env = setup();
+    let alive = true;
+    const sync = createFolderSync({ folder: env.folder, store: env.store, photos: env.photos, alive: () => alive });
+    const a = await roomProject(env, 'A');
+    const b = await roomProject(env, 'B');
+    await sync.save(a);
+    await sync.save(b);
+    await editDiskJson(env, 'A', (j) => { (j.wall as { width: number }).width = 301; });
+    await tick();
+    b.wall.width = 202;
+    env.store.save(b);
+    await roomProject(env, 'C'); // never synced: would be written
+    const recs = JSON.stringify(readSync());
+    const stored = JSON.stringify(env.store.list());
+    const dirs = (await env.folder.listDirs()).sort();
+    const read = env.folder.read.bind(env.folder);
+    env.folder.read = async (dir, file) => {
+      alive = false; // Change… or Disconnect while the scan reads
+      return read(dir, file);
+    };
+    await expect(sync.syncAll()).rejects.toBeInstanceOf(SyncStopped);
+    env.folder.read = read;
+    expect(JSON.stringify(readSync())).toBe(recs);
+    expect(JSON.stringify(env.store.list())).toBe(stored);
+    expect((await env.folder.listDirs()).sort()).toEqual(dirs);
+    expect((await diskJson(env, 'B')).project.wall.width).not.toBe(202);
+  });
+
+  it('a save that has started writing finishes once alive() turns false, and records nothing', async () => {
+    const env = setup();
+    let alive = true;
+    const sync = createFolderSync({ folder: env.folder, store: env.store, photos: env.photos, alive: () => alive });
+    const p = await roomProject(env);
+    const write = env.folder.write.bind(env.folder);
+    env.folder.write = async (dir, file, data) => {
+      await write(dir, file, data);
+      alive = false; // Change… or Disconnect after the first file
+    };
+    await expect(sync.save(p)).rejects.toBeInstanceOf(SyncStopped);
+    env.folder.write = write;
+    // Every file it names is there: the folder is never left half-written.
+    expect(await names(env, 'Smith')).toEqual(['art - Frame 1.jpg', 'outline.png', 'project.json', 'room.jpg']);
+    expect(readSync()[p.id]).toBeUndefined();
+    // Later jobs of the old engine don't touch the folder at all.
+    await expect(sync.putBack(p.id)).rejects.toBeInstanceOf(SyncStopped);
+    await expect(sync.remove(p.id)).rejects.toBeInstanceOf(SyncStopped);
+    expect(await names(env, 'Smith')).toHaveLength(4);
+    writeSync({ [p.id]: { dir: 'Smith', updatedAt: 'u', jsonHash: 'h', files: {} } });
+    sync.forget(p.id);
+    expect(readSync()[p.id]).toBeTruthy();
+  });
+
+  it('a save stopped before its first change writes nothing', async () => {
+    const env = setup();
+    let alive = true;
+    const sync = createFolderSync({ folder: env.folder, store: env.store, photos: env.photos, alive: () => alive });
+    const p = await roomProject(env);
+    const listDirs = env.folder.listDirs.bind(env.folder);
+    env.folder.listDirs = async () => { alive = false; return listDirs(); };
+    await expect(sync.save(p)).rejects.toBeInstanceOf(SyncStopped);
+    env.folder.listDirs = listDirs;
+    expect(await env.folder.listDirs()).toEqual([]);
+    expect(readSync()[p.id]).toBeUndefined();
+  });
+
+  it('review 1: a stop after the replaced photo is retired still writes the new photo and project.json', async () => {
+    const env = setup();
+    let alive = true;
+    const sync = createFolderSync({ folder: env.folder, store: env.store, photos: env.photos, alive: () => alive });
+    const p = await roomProject(env);
+    await sync.save(p);
+    const rec = readSync()[p.id];
+    await tick();
+    p.room!.photo.key = await env.photos.put(new Blob(['new-room'], { type: 'image/jpeg' }));
+    env.store.save(p);
+    const retire = env.folder.retire.bind(env.folder);
+    env.folder.retire = async (dir, file) => {
+      await retire(dir, file);
+      alive = false; // Change… or Disconnect right after the old photo went to Deleted projects
+    };
+    await expect(sync.save(p)).rejects.toBeInstanceOf(SyncStopped);
+    env.folder.retire = retire;
+    expect(await names(env, 'Smith')).toEqual(['art - Frame 1.jpg', 'outline.png', 'project.json', 'room.jpg']);
+    expect(await text(await env.folder.read('Smith', 'room.jpg'))).toBe('new-room');
+    expect((await diskJson(env, 'Smith')).project.updatedAt).toBe(env.store.load(p.id)!.updatedAt);
+    expect(readSync()[p.id]).toEqual(rec); // the stale engine records nothing
+  });
+
+  it('review 5: a browser project whose id is in an unreadable project.json is not written again', async () => {
+    const env = setup();
+    const p = await roomProject(env, 'Smith');
+    // Its folder exists (from another device or an earlier record), but its project.json is broken.
+    await env.folder.write('Smith', 'project.json', JSON.stringify({ project: { id: p.id, name: 'Smith' } }));
+    const r = await env.sync.syncAll();
+    expect(r.ok).toBe(true);
+    expect(r.written).toEqual([]);
+    expect(r.skipped).toMatchObject([{ dir: 'Smith', id: p.id, name: 'Smith', reason: 'read' }]);
+    expect(await env.folder.listDirs()).toEqual(['Smith']);
+  });
+
+  it('review 7: skipped entries say whether reading or writing failed', async () => {
+    const env = setup();
+    const a = await roomProject(env, 'A');
+    await env.folder.write('Broken', 'project.json', '{ not json');
+    env.folder.writeFails = (dir) => dir === 'A';
+    const r = await env.sync.syncAll();
+    env.folder.writeFails = null;
+    expect(r.skipped).toContainEqual({ dir: 'Broken', reason: 'read' });
+    expect(r.skipped).toContainEqual(expect.objectContaining({ id: a.id, name: 'A', reason: 'write' }));
+  });
+
+  // A3: no conflict when the content already matches.
+  it('a write whose record was lost is adopted, not a conflict', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    const old = readSync();
+    await tick();
+    p.wall.width = 200;
+    env.store.save(p);
+    await env.sync.save(p);
+    writeSync(old); // as if setRecord failed (storage full) after the write
+    const r = await env.sync.syncAll();
+    expect(r).toMatchObject({ ok: true, conflicts: [], conflictCopies: [], updated: [], imported: [] });
+    expect(env.store.list()).toHaveLength(1);
+    expect(readSync()[p.id].updatedAt).toBe(env.store.load(p.id)!.updatedAt);
+    expect(await env.sync.syncAll()).toMatchObject({ ok: true, conflicts: [], updated: [], written: [] });
+  });
+
+  it('a disk copy that differs only in updatedAt and selected frame is not a conflict', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await editDiskJson(env, 'Smith', (j) => { j.updatedAt = '2020-01-01T00:00:00.000Z'; j.selectedFrameId = 'other'; });
+    await tick();
+    env.store.save(p); // restamped, same content
+    const r = await env.sync.syncAll();
+    expect(r).toMatchObject({ ok: true, conflicts: [], updated: [], written: [] });
+    expect(env.store.list()).toHaveLength(1);
+    expect(await env.sync.syncAll()).toMatchObject({ ok: true, conflicts: [], updated: [], written: [] });
+  });
+
+  it('after sync state is cleared, a restamped but identical copy is matched, not a conflict', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    clearSync();
+    await tick();
+    env.store.save(p);
+    const r = await env.sync.syncAll();
+    expect(r).toMatchObject({ ok: true, conflicts: [] });
+    expect(env.store.list()).toHaveLength(1);
+    expect(readSync()[p.id].dir).toBe('Smith');
+  });
+
+  it('a different photo on disk is still a conflict', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await env.folder.write('Smith', 'room.jpg', new Blob(['another photo'], { type: 'image/jpeg' }));
+    await tick();
+    env.store.save(p);
+    expect((await env.sync.syncAll()).conflicts).toEqual([p.id]);
+  });
+
+  // A4: which copy was made.
+  it('reports the conflict copy it made', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await editDiskJson(env, 'Smith', (j) => { j.name = 'Disk name'; });
+    await tick();
+    p.wall.width = 200;
+    env.store.save(p);
+    const r = await env.sync.syncAll();
+    const copy = env.store.list().find((s) => s.id !== p.id)!;
+    expect(r.conflicts).toEqual([p.id]);
+    expect(r.conflictCopies).toEqual([{ of: p.id, copy: copy.id }]);
+  });
+
+  // A5: a failed first write leaves no empty folder.
+  it('a failed first write removes the empty folder it made', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    env.folder.writeFails = () => true;
+    await expect(env.sync.save(p)).rejects.toThrow();
+    env.folder.writeFails = null;
+    expect(await env.folder.listDirs()).toEqual([]);
+    await env.sync.save(p);
+    expect(await env.folder.listDirs()).toEqual(['Smith']); // the name isn't skipped
+  });
+
+  it('a failed later write keeps the folder with what was written', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    env.folder.writeFails = (_dir, file) => file === 'project.json';
+    await expect(env.sync.save(p)).rejects.toThrow();
+    env.folder.writeFails = null;
+    expect(await env.folder.listDirs()).toEqual(['Smith']);
+    expect((await names(env, 'Smith')).length).toBeGreaterThan(0);
+  });
+
+  it('a failed write into an existing folder never removes it', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await tick();
+    p.wall.width = 200;
+    env.store.save(p);
+    env.folder.writeFails = () => true;
+    await expect(env.sync.save(p)).rejects.toThrow();
+    env.folder.writeFails = null;
+    expect(await names(env, 'Smith')).toContain('project.json');
+  });
+
+  // A6: test gaps.
+  it('a both-changed project deleted from the browser mid-scan imports the disk version', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await editDiskJson(env, 'Smith', (j) => { j.name = 'Disk name'; });
+    await env.folder.write('Smith', 'room.jpg', new Blob(['a different room photo'], { type: 'image/jpeg' }));
+    await tick();
+    p.wall.width = 200;
+    env.store.save(p);
+    // Deleted after the scan planned a conflict, while it stores the disk photos.
+    const put = env.photos.put.bind(env.photos);
+    let edit: (() => void) | null = () => env.store.remove(p.id);
+    env.photos.put = async (b) => {
+      const key = await put(b);
+      if (edit) { edit(); edit = null; }
+      return key;
+    };
+    const r = await env.sync.syncAll();
+    env.photos.put = put;
+    expect(r).toMatchObject({ ok: true, conflicts: [], conflictCopies: [], updated: [p.id] });
+    expect(env.store.list()).toHaveLength(1);
+    expect(env.store.load(p.id)!.name).toBe('Disk name');
+    expect(await text(await env.photos.get(env.store.load(p.id)!.room!.photo.key))).toBe('a different room photo');
+    expect(readSync()[p.id].updatedAt).toBe(env.store.load(p.id)!.updatedAt);
+  });
+
+  it('a browser copy that appears mid-scan during an import is kept as a conflict copy', async () => {
+    const env = setup();
+    const other = setup();
+    const p = await roomProject(other, 'From Finder');
+    const files = planFiles(p, { [p.room!.photo.key]: 'image/jpeg', [p.room!.mask!]: 'image/png', [p.frames[0].art.imageKey!]: 'image/jpeg' });
+    await env.folder.write('From Finder', 'project.json', toFolderJson(p, files));
+    await env.folder.write('From Finder', 'room.jpg', new Blob(['room-bytes'], { type: 'image/jpeg' }));
+    await env.folder.write('From Finder', 'outline.png', new Blob(['mask-bytes'], { type: 'image/png' }));
+    await env.folder.write('From Finder', 'art - Frame 1.jpg', new Blob(['art-bytes'], { type: 'image/jpeg' }));
+    const put = env.photos.put.bind(env.photos);
+    let edit: (() => void) | null = () => {
+      const mine = structuredClone(p);
+      mine.wall.width = 444;
+      env.store.save(mine); // e.g. another tab saved the same project
+    };
+    env.photos.put = async (b) => {
+      const key = await put(b);
+      if (edit) { edit(); edit = null; }
+      return key;
+    };
+    const r = await env.sync.syncAll();
+    env.photos.put = put;
+    expect(r.ok).toBe(true);
+    expect(r.conflicts).toEqual([p.id]);
+    const copy = env.store.list().find((s) => s.id !== p.id)!;
+    expect(r.conflictCopies).toEqual([{ of: p.id, copy: copy.id }]);
+    expect(env.store.load(copy.id)!.wall.width).toBe(444);
+    expect(env.store.load(p.id)!.wall.width).toBe(p.wall.width);
   });
 });

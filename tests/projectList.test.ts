@@ -119,6 +119,23 @@ describe('importProjectWithPhotos', () => {
     expect(project.frames[0].art.imageKey).toBeNull();
   });
 
+  it('B10: names the frames whose artwork was dropped, once', async () => {
+    const p = defaultProject('wall');
+    p.frames[0].name = 'Left';
+    p.frames[0].art.imageKey = 'gone';
+    p.frames.push({ ...structuredClone(p.frames[0]), id: 'f2', name: 'Right' });
+    const { notice } = await importProjectWithPhotos(exportProject(p), memoryPhotos());
+    expect(notice).toBe("Imported — the artwork for “Left” and “Right” wasn't in the file; choose it again.");
+  });
+
+  it('B10: a dropped room photo and dropped artwork are both mentioned', async () => {
+    const p = roomProject();
+    p.frames[0].name = 'Left';
+    p.frames[0].art.imageKey = 'gone';
+    const { notice } = await importProjectWithPhotos(exportProject(p), memoryPhotos());
+    expect(notice).toBe("Imported — the room photo wasn't in the file; choose it again. The artwork for “Left” wasn't in the file either; choose it again.");
+  });
+
   it('moves a v1 file\'s data-URL artwork into the store', async () => {
     const p = defaultProject('wall') as unknown as { schemaVersion: number; frames: { art: Record<string, unknown> }[] };
     p.schemaVersion = 1;
@@ -221,5 +238,87 @@ describe('openProjectsDialog Delete', () => {
   it('a project with no folder copy (declined or missing) still warns it can\'t be undone', () => {
     expect(deleteText('saved', false)).toBe("Delete “Smith”? This can't be undone.");
     expect(deleteText(null, false)).toBe("Delete “Smith”? This can't be undone.");
+  });
+});
+
+describe('openProjectsDialog follow-ups', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+    localStorage.clear();
+  });
+
+  function openDialog(opts: { state?: FolderState; folder?: Partial<FolderControl>; open?: (p: Project) => boolean; create?: () => boolean } = {}) {
+    if (!HTMLDialogElement.prototype.showModal) HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { this.open = true; });
+    const store = createStore(localStorage);
+    const current = defaultProject('wall');
+    current.name = 'Open one';
+    store.save(current);
+    const smith = defaultProject('wall');
+    smith.name = 'Smith';
+    store.save(smith);
+    const folder = {
+      state: () => opts.state ?? 'saved', missing: () => false, folderName: () => 'Frame Designer', inFolder: () => false,
+      refresh: () => new Promise(() => undefined), removed: vi.fn(), saved: vi.fn(),
+      reconnect: vi.fn(() => new Promise<void>(() => undefined)), choose: vi.fn(async () => undefined), disconnect: vi.fn(async () => undefined),
+      ...opts.folder,
+    } as unknown as FolderControl;
+    const photos: PhotoStore = { put: async () => 'k', get: async () => null, remove: async () => undefined, keys: async () => [] };
+    const open = vi.fn(opts.open ?? (() => true));
+    const create = vi.fn(opts.create ?? (() => true));
+    openProjectsDialog({ store, current: () => current, open, create, flush: vi.fn(), currentDeleted: vi.fn(), photos, folder });
+    const dialog = document.querySelector('dialog')!;
+    const buttons = (root: Element) => [...root.querySelectorAll('button')];
+    const btn = (root: Element, text: string) => buttons(root).find((b) => b.textContent === text);
+    const row = (name: string) => [...document.querySelectorAll('.project-item')].find((li) => li.querySelector('.project-name')?.textContent === name)!;
+    return { store, smith, folder, open, create, dialog, btn, row, message: () => dialog.querySelector('.dialog-message')! };
+  }
+
+  for (const state of ['disconnected', 'error'] as const) {
+    it(`B3: a ${state} folder shows Not connected with Reconnect, Change… and Disconnect`, () => {
+      const env = openDialog({ state });
+      const row = env.dialog.querySelector('.folder-row')!;
+      expect(row.textContent).toContain('Not connected');
+      expect(row.textContent).toContain('Frame Designer');
+      expect(env.btn(row, 'Change…')).toBeTruthy();
+      expect(env.btn(row, 'Disconnect')).toBeTruthy();
+      env.btn(row, 'Reconnect')!.click();
+      // Called inside the click itself: the permission prompt needs the user gesture.
+      expect(env.folder.reconnect).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('B3: a connected folder shows no Reconnect', () => {
+    const env = openDialog({ state: 'saved' });
+    const row = env.dialog.querySelector('.folder-row')!;
+    expect(row.textContent).not.toContain('Not connected');
+    expect(env.btn(row, 'Reconnect')).toBeUndefined();
+  });
+
+  it('B5: a failed Put back in folder says so', async () => {
+    const env = openDialog({ folder: { missing: () => true, putBack: vi.fn(async () => { throw new Error('nope'); }) } });
+    env.btn(env.row('Smith'), 'Put back in folder')!.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(env.message().textContent).toBe("Couldn't put the project back in the folder.");
+    expect(env.message().classList.contains('error')).toBe(true);
+  });
+
+  it('B9: Open keeps the dialog and the open project when the open project could not be saved', () => {
+    const env = openDialog({ open: () => false });
+    env.btn(env.row('Smith'), 'Open')!.click();
+    expect(env.open).toHaveBeenCalledTimes(1);
+    expect(env.dialog.open).toBe(true);
+    expect(document.body.contains(env.dialog)).toBe(true);
+    expect(env.message().textContent).toBe("Couldn't save “Open one”, so it's still open. Export it or free space, then try again.");
+  });
+
+  it('B9: New project keeps the dialog when the open project could not be saved', () => {
+    const env = openDialog({ create: () => false });
+    env.btn(env.dialog, 'New project')!.click();
+    env.btn(env.dialog, 'Plain wall')!.click();
+    expect(env.create).toHaveBeenCalledWith('wall');
+    expect(env.dialog.open).toBe(true);
+    expect(env.message().textContent).toBe("Couldn't save “Open one”, so it's still open. Export it or free space, then try again.");
   });
 });

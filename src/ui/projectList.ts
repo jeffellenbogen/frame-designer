@@ -6,16 +6,21 @@ import { dataUrlToBlob, migrateArtImages, projectPhotoKeys } from '../model/proj
 import { computeFrame } from '../calc/frameGeometry';
 import { button, el } from './fields';
 import type { FolderControl } from './folderControl';
+import { q } from './folderNotices';
+import { keptOpenMessage } from './saveFlow';
 
 export type Store = ReturnType<typeof createStore>;
 
 export interface ProjectsDeps {
   store: Store;
   current: () => Project;
-  /** Switch the app to this project (the app flushes its pending save first). */
-  open: (p: Project) => void;
-  /** Make a fresh project in this mode, save it and open it. */
-  create: (mode: ProjectMode) => void;
+  /**
+   * Switch the app to this project (the app saves the open one first). False when it didn't: the open
+   * project couldn't be saved (so it stays open) or `p` is damaged; the app shows why.
+   */
+  open: (p: Project) => boolean;
+  /** Make a fresh project in this mode, save it and open it; false as for open. */
+  create: (mode: ProjectMode) => boolean;
   /** Write any pending edits of the open project now. */
   flush: () => void;
   /** The open project was deleted: drop pending edits and open another one. */
@@ -157,20 +162,26 @@ async function restorePhoto(files: Record<string, string>, key: string, photos: 
 export async function importProjectWithPhotos(json: string, photos: PhotoStore): Promise<{ project: Project; notice: string | null }> {
   const { project, photos: files } = readProjectFile(json);
   const rekeyed = new Map<string, string | null>();
+  const dropped: string[] = [];
   for (const f of project.frames) {
     const old = f.art.imageKey;
     if (!old) continue;
     if (!rekeyed.has(old)) rekeyed.set(old, await restorePhoto(files, old, photos));
     f.art.imageKey = rekeyed.get(old) ?? null;
+    if (!f.art.imageKey) dropped.push(q(f.name));
   }
   await migrateArtImages(project, photos);
-  if (!project.room) return { project, notice: null };
+  const art = dropped.length ? `${dropped.length > 1 ? `${dropped.slice(0, -1).join(', ')} and ${dropped.at(-1)}` : dropped[0]}` : '';
+  if (!project.room) return { project, notice: art ? `Imported — the artwork for ${art} wasn't in the file; choose it again.` : null };
   const photoKey = await restorePhoto(files, project.room.photo.key, photos);
-  if (!photoKey) return { project: { ...project, room: null }, notice: NO_PHOTO_NOTICE };
+  if (!photoKey) {
+    const notice = art ? `${NO_PHOTO_NOTICE} The artwork for ${art} wasn't in the file either; choose it again.` : NO_PHOTO_NOTICE;
+    return { project: { ...project, room: null }, notice };
+  }
   project.room.photo.key = photoKey;
   const maskKey = project.room.mask;
   project.room.mask = maskKey ? await restorePhoto(files, maskKey, photos) : null;
-  return { project, notice: null };
+  return { project, notice: art ? `Imported — the artwork for ${art} wasn't in the file; choose it again.` : null };
 }
 
 /** Modal list of saved projects: open, new, duplicate, delete, import, export. */
@@ -187,6 +198,8 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     message.textContent = text;
     message.className = `dialog-message${error ? ' error' : ''}`;
   };
+  /** The app refused to switch: the open project couldn't be saved, so it stays open and so does the dialog. */
+  const keptOpen = () => say(keptOpenMessage(deps.current().name), true);
 
   const draw = () => {
     list.replaceChildren();
@@ -208,8 +221,9 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
         button('Open', () => {
           const p = store.load(s.id);
           if (!p) { say("Couldn't open that project; its saved data is missing or damaged.", true); return; }
-          deps.open(p);
-          close();
+          if (deps.open(p)) close();
+          else if (isUsableProject(p)) keptOpen();
+          else say("Couldn't open that project; its saved data is damaged.", true);
         }, 'btn btn-small'),
         button('Duplicate', () => {
           deps.flush();
@@ -261,6 +275,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     folderRow.hidden = !f || f.state() === 'unsupported';
     if (!f || folderRow.hidden) return;
     const after = (p: Promise<unknown>) => p.then(() => { drawFolder(); draw(); });
+    const off = f.state() === 'disconnected' || f.state() === 'error';
     if (f.state() === 'none') {
       folderRow.replaceChildren(
         el('span', 'folder-row-label', 'Folder'),
@@ -272,6 +287,8 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     folderRow.replaceChildren(
       el('span', 'folder-row-label', 'Folder'),
       el('span', 'folder-row-name', f.folderName() ?? ''),
+      // reconnect() asks for permission before it awaits anything: the prompt needs this click.
+      ...(off ? [el('span', 'folder-row-hint', 'Not connected'), button('Reconnect', () => after(f.reconnect()), 'btn btn-small btn-primary')] : []),
       button('Change…', () => after(f.choose()), 'btn btn-small'),
       button('Disconnect', () => after(f.disconnect()), 'btn btn-small btn-quiet'),
     );
@@ -281,9 +298,9 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
   newChoice.hidden = true;
   newChoice.append(
     el('span', 'new-choice-label', 'Start with:'),
-    button('Plain wall', () => { deps.create('wall'); close(); }, 'btn btn-small'),
-    button('Frame only', () => { deps.create('frame'); close(); }, 'btn btn-small'),
-    button('Room photo', () => { deps.create('room'); close(); }, 'btn btn-small'),
+    ...(['wall', 'frame', 'room'] as const).map(mode => button(MODE_LABEL[mode], () => {
+      if (deps.create(mode)) close(); else keptOpen();
+    }, 'btn btn-small')),
   );
 
   const fileInput = el('input');
@@ -306,7 +323,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
         return;
       }
       deps.folder?.saved(p); // opening it no longer saves it again, so the folder hears about it here
-      deps.open(p);
+      if (!deps.open(p)) { keptOpen(); draw(); return; } // it is saved in the list, but the open one stays open
       if (!notice) { close(); return; }
       say(notice); // stays open so the notice is seen; the imported project is open behind
       draw();

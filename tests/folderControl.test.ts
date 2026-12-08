@@ -4,7 +4,7 @@ import { createFolderControl, type FolderControlDeps } from '../src/ui/folderCon
 import { memoryFolder } from '../src/folder/projectFolder';
 import { planFiles, toFolderJson } from '../src/folder/format';
 import { readSync } from '../src/folder/syncState';
-import { readText } from '../src/folder/syncPlan';
+import { readText, SyncStopped } from '../src/folder/syncPlan';
 import { createStore } from '../src/model/store';
 import { createPhotoStore } from '../src/model/photoStore';
 import { defaultProject } from '../src/model/defaults';
@@ -35,10 +35,13 @@ function setup(handles: ReturnType<typeof fakeHandles>, current?: Project, extra
   if (!current) { open.name = 'Open one'; store.save(open); }
   const reopen = vi.fn();
   const notify = vi.fn();
+  let shown = open;
   const control = createFolderControl({
-    store, photos, current: () => open, reopen, notify, handles, folderFor: () => folder, ...extra,
+    store, photos, current: () => shown, reopen, notify, handles, folderFor: () => folder, ...extra,
   });
-  return { store, photos, folder, open, reopen, notify, control };
+  /** The app switches to `p` (what current() returns from now on). */
+  const show = (p: Project) => { shown = p; };
+  return { store, photos, folder, open, reopen, notify, control, show };
 }
 
 function saveProject(store: ReturnType<typeof createStore>, name: string): Project {
@@ -401,5 +404,266 @@ describe('createFolderControl', () => {
     expect(env.store.load(env.open.id)!.wall.width).toBe(200);
     expect(env.notify).toHaveBeenCalled();
     expect(env.notify.mock.calls.at(-1)![0]).toContain('Open one');
+  });
+
+  // ---------- 0.5.1 follow-ups ----------
+
+  it('B1: a copy kept after a failed one switches the app to the copy, so later edits make no more copies', async () => {
+    const { env, atWrite } = await afterImportSetup();
+    const save = env.store.save;
+    atWrite(() => {
+      env.open.wall.width = 150;
+      env.store.save = () => ({ ok: false, reason: 'quota' });
+      env.control.persist(env.open); // the copy can't be saved: held
+      env.store.save = save;
+    });
+    await env.control.refresh();
+    expect(env.reopen).not.toHaveBeenCalled();
+    // Space was freed; the save timer fires again. No sync reopen follows, so the app must switch to the copy.
+    const r = env.control.persist(env.open);
+    expect(r).toEqual({ ok: true });
+    const copies = env.store.list().filter((s) => s.name.startsWith('Open one (conflict copy '));
+    expect(copies).toHaveLength(1);
+    expect(env.reopen).toHaveBeenCalledTimes(1);
+    const opened = env.reopen.mock.calls[0][0] as Project;
+    expect(opened.id).toBe(copies[0].id);
+    expect(opened.wall.width).toBe(150);
+    expect(opened.updatedAt).toBe(env.store.load(copies[0].id)!.updatedAt);
+  });
+
+  it('B1: a copy kept after Disconnect stopped the scan switches the app to the copy', async () => {
+    const { env, atWrite } = await afterImportSetup();
+    atWrite(() => {
+      void env.control.disconnect();
+      env.open.wall.width = 150;
+      env.control.persist(env.open);
+    });
+    await env.control.refresh();
+    await settle();
+    const copy = env.store.list().find((s) => s.name.startsWith('Open one (conflict copy '));
+    expect(copy).toBeTruthy();
+    expect(env.store.load(env.open.id)!.wall.width).toBe(200);
+    expect(env.reopen).toHaveBeenCalledTimes(1);
+    expect(env.reopen.mock.calls[0][0].id).toBe(copy!.id);
+    expect(env.reopen.mock.calls[0][0].wall.width).toBe(150);
+  });
+
+  it('B1: a copy kept during a scan that Disconnect then stopped switches the app to the copy', async () => {
+    const { env, atWrite } = await afterImportSetup();
+    atWrite(() => {
+      env.open.wall.width = 150;
+      env.control.persist(env.open); // the scan is still current: its announce would reopen
+      void env.control.disconnect(); // ...but it never runs
+    });
+    await env.control.refresh();
+    await settle();
+    const copy = env.store.list().find((s) => s.name.startsWith('Open one (conflict copy '));
+    expect(copy).toBeTruthy();
+    expect(env.reopen).toHaveBeenCalledTimes(1);
+    expect(env.reopen.mock.calls[0][0].id).toBe(copy!.id);
+  });
+
+  for (const how of ['disconnect', 'choose'] as const) {
+    it(`B2: after ${how}, the old connection's queued saves never reach the old folder or the sync state`, async () => {
+      const newFolder = memoryFolder();
+      const handles = fakeHandles({ saved: 'Frame Designer', perm: 'granted', pick: 'New folder' });
+      const env = setup(handles, undefined, { folderFor: (hd) => (hd.name === 'New folder' ? newFolder : env.folder) });
+      const other = saveProject(env.store, 'Smith dining room');
+      await env.control.start();
+      await settle();
+      const widthOf = async (dir: string) => JSON.parse(await readText((await env.folder.read(dir, 'project.json'))!)).project.wall.width;
+      const smithBefore = await widthOf('Smith dining room');
+      // The first queued write blocks until released; a second save waits behind it.
+      let release!: () => void;
+      const gate = new Promise<void>((r) => { release = r; });
+      const write = env.folder.write.bind(env.folder);
+      let blocked = false;
+      env.folder.write = async (dir, file, data) => {
+        if (!blocked) { blocked = true; await gate; }
+        return write(dir, file, data);
+      };
+      const open = env.store.load(env.open.id)!;
+      open.wall.width = 222;
+      env.control.persist(open);
+      const smith = env.store.load(other.id)!;
+      smith.wall.width = 333;
+      env.control.persist(smith);
+      await settle();
+      vi.spyOn(window, 'confirm').mockReturnValue(false);
+      const done = how === 'disconnect' ? env.control.disconnect() : env.control.choose();
+      release();
+      await done;
+      await settle();
+      expect(await widthOf('Smith dining room')).toBe(smithBefore);
+      expect(readSync()).toEqual({});
+      expect(await newFolder.listDirs()).toEqual([]);
+    });
+  }
+
+  it('B3: reconnect asks for permission before awaiting anything (it needs the click)', async () => {
+    const handles = fakeHandles({ saved: 'Frame Designer', perm: 'prompt', ask: 'granted' });
+    const env = setup(handles);
+    await env.control.start();
+    handles.permission.mockClear();
+    const p = env.control.reconnect();
+    expect(handles.permission).toHaveBeenCalledWith(expect.anything(), true);
+    await p;
+    expect(env.control.state()).toBe('saved');
+  });
+
+  it('B4: a held project does not stop a different open project from taking the folder version', async () => {
+    const { env, atWrite } = await afterImportSetup();
+    atWrite(() => {
+      env.open.wall.width = 150;
+      const save = env.store.save;
+      env.store.save = () => ({ ok: false, reason: 'quota' });
+      env.control.persist(env.open);
+      env.store.save = save;
+    });
+    await env.control.refresh();
+    expect(env.reopen).not.toHaveBeenCalled();
+    // The owner opens another project, which then changes on disk.
+    const later = env.store.list().find((s) => s.name === 'Later one')!;
+    env.show(env.store.load(later.id)!);
+    await settle();
+    const json = JSON.parse(await readText((await env.folder.read('Later one', 'project.json'))!));
+    json.project.wall.width = 260;
+    await env.folder.write('Later one', 'project.json', JSON.stringify(json));
+    await env.control.refresh();
+    expect(env.reopen).toHaveBeenCalledTimes(1);
+    expect(env.reopen.mock.calls[0][0].id).toBe(later.id);
+    expect(env.reopen.mock.calls[0][0].wall.width).toBe(260);
+  });
+
+  it('B5: putBack rejects when the write fails, after marking the folder broken', async () => {
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }));
+    await env.control.start();
+    await env.folder.retire('Open one');
+    await env.control.refresh();
+    expect(env.control.missing(env.open.id)).toBe(true);
+    env.folder.failing = true;
+    await expect(env.control.putBack(env.open.id)).rejects.toThrow();
+    expect(env.control.state()).toBe('error');
+  });
+
+  it('B6: names the conflict copy the sync made, not another new project with a similar name', async () => {
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }));
+    await env.control.start();
+    const json = JSON.parse(await readText((await env.folder.read('Open one', 'project.json'))!));
+    json.project.wall.width = 210;
+    await env.folder.write('Open one', 'project.json', JSON.stringify(json));
+    await diskProject(env.folder, 'Open one (conflict copy 1999-01-01)');
+    await settle();
+    const mine = env.store.load(env.open.id)!;
+    mine.wall.width = 190;
+    env.store.save(mine);
+    const r = await env.control.refresh();
+    expect(r!.conflictCopies).toHaveLength(1);
+    const copyName = env.store.load(r!.conflictCopies[0].copy)!.name;
+    expect(copyName).not.toBe('Open one (conflict copy 1999-01-01)');
+    const text = env.notify.mock.calls.at(-1)![0] as string;
+    expect(text).toContain(`Kept both versions of “Open one”: your changes are in “${copyName}”.`);
+  });
+
+  it('B7: projects the sync skipped are named once, and the status still says saved', async () => {
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }));
+    await env.folder.write('Broken', 'project.json', '{ not json');
+    const lost = defaultProject('wall');
+    lost.name = 'Jones hall';
+    lost.frames[0].art.imageKey = 'gone';
+    await env.folder.write('Jones hall', 'project.json', toFolderJson(lost, planFiles(lost, { gone: 'image/jpeg' })));
+    await env.control.start();
+    expect(env.control.state()).toBe('saved');
+    expect(env.control.status.textContent).toContain('Saved to folder');
+    const texts = env.notify.mock.calls.map((c) => c[0] as string).filter((t) => t.includes("Couldn't sync"));
+    expect(texts).toHaveLength(1);
+    expect(texts[0]).toContain("Couldn't sync folder “Broken” and “Jones hall” — their files couldn't be read. The rest are up to date.");
+  });
+
+  it('B7: one skipped folder gets a singular notice', async () => {
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }));
+    await env.folder.write('Broken', 'project.json', '{ not json');
+    await env.control.start();
+    expect(env.notify).toHaveBeenCalledTimes(1);
+    expect(env.notify.mock.calls[0][0]).toBe("Couldn't sync folder “Broken” — its files couldn't be read. The rest are up to date.");
+  });
+
+  it('B8: a selection-only change is kept in the browser without a new stamp or a folder write', async () => {
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }));
+    await env.control.start();
+    await settle();
+    const disk = async () => readText((await env.folder.read('Open one', 'project.json'))!);
+    const before = await disk();
+    const loaded = env.store.load(env.open.id)!;
+    const stamp = loaded.updatedAt;
+    const write = vi.spyOn(env.folder, 'write');
+    await settle();
+    loaded.selectedFrameId = 'another';
+    expect(env.control.persist(loaded)).toEqual({ ok: true });
+    const stored = env.store.load(env.open.id)!;
+    expect(stored.selectedFrameId).toBe('another');
+    expect(stored.updatedAt).toBe(stamp);
+    expect(env.store.list().find((s) => s.id === env.open.id)!.updatedAt).toBe(stamp);
+    await settle();
+    await env.control.refresh();
+    expect(write).not.toHaveBeenCalled();
+    expect(await disk()).toBe(before);
+    // A real edit after it is saved and written as usual.
+    loaded.wall.width = 199;
+    expect(env.control.persist(loaded)).toEqual({ ok: true });
+    expect(env.store.load(env.open.id)!.updatedAt).not.toBe(stamp);
+    await settle();
+    expect(JSON.parse(await disk()).project.wall.width).toBe(199);
+  });
+
+  // ---------- review fixes ----------
+
+  /** Connected, with the app's flush (persist, reporting failure); `fails(p)` makes the browser save of p fail. */
+  async function failedSaveSetup(fails: (p: Project, open: Project) => boolean) {
+    const flush = vi.fn((): boolean => { const r = env.control.persist(env.open); return !r || r.ok; });
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }), undefined, { flush });
+    await env.control.start();
+    await settle();
+    const save = env.store.save;
+    env.store.save = (p, o) => (fails(p, env.open) ? { ok: false, reason: 'quota' } : save(p, o));
+    // The owner edits; the app's timer save fails (storage full), so the edits are only in memory.
+    env.open.wall.width = 150;
+    expect(env.control.persist(env.open)).toEqual({ ok: false, reason: 'quota' });
+    // Another device changes the project in the folder.
+    const json = JSON.parse(await readText((await env.folder.read('Open one', 'project.json'))!));
+    json.project.wall.width = 200;
+    await env.folder.write('Open one', 'project.json', JSON.stringify(json));
+    return env;
+  }
+
+  it('review 2: edits whose browser save failed are kept as a copy when the folder version arrives', async () => {
+    const env = await failedSaveSetup((p, open) => p === open);
+    await env.control.refresh();
+    expect(env.store.load(env.open.id)!.wall.width).toBe(200);
+    const copy = env.store.list().find((s) => s.name.startsWith('Open one (conflict copy '));
+    expect(copy).toBeTruthy();
+    expect(env.store.load(copy!.id)!.wall.width).toBe(150);
+  });
+
+  it('review 2: edits whose browser save failed are never replaced by the folder version', async () => {
+    const env = await failedSaveSetup((p) => p.wall.width === 150);
+    await env.control.refresh();
+    expect(env.reopen).not.toHaveBeenCalled();
+    expect(env.open.wall.width).toBe(150);
+    expect(env.notify.mock.calls.at(-1)![0]).toContain("Couldn't keep your changes to “Open one” as a copy");
+  });
+
+  it('review 4: a copy kept during a scan that then failed switches the app to the copy', async () => {
+    const { env, atWrite } = await afterImportSetup();
+    atWrite(() => {
+      env.open.wall.width = 150;
+      env.control.persist(env.open); // a copy, left for the scan's announce to reopen
+      throw new SyncStopped(); // ...but syncAll rejects, so announce never runs
+    });
+    await env.control.refresh();
+    const copy = env.store.list().find((s) => s.name.startsWith('Open one (conflict copy '));
+    expect(copy).toBeTruthy();
+    expect(env.reopen).toHaveBeenCalledTimes(1);
+    expect(env.reopen.mock.calls[0][0].id).toBe(copy!.id);
   });
 });

@@ -1,12 +1,15 @@
 import type { Project } from '../model/types';
 import type { PhotoStore } from '../model/photoStore';
 import type { createStore } from '../model/store';
-import { projectPhotoKeys } from '../model/projectPhotos';
 import type { FileInfo, ProjectFolder } from './projectFolder';
-import { fromFolderJson, planFiles, safeName, toFolderJson, uniqueName, type FolderFiles } from './format';
+import { fromFolderJson, type FolderFiles } from './format';
 import { sha256 } from './hash';
 import { readSync, setRecord, type SyncRecord } from './syncState';
-import { JSON_FILE, conflictName, jsonId, jsonName, readText, referencedFiles, slots, typeOfName, withNewId } from './syncPlan';
+import { JSON_FILE, SyncStopped, conflictName, jsonId, jsonName, readText, referencedFiles, withNewId } from './syncPlan';
+import { createSaver, hashFile } from './syncSave';
+import { adoption } from './syncCompare';
+
+export { SyncStopped };
 
 type Store = ReturnType<typeof createStore>;
 
@@ -14,16 +17,39 @@ export interface SyncDeps {
   folder: ProjectFolder; store: Store; photos: PhotoStore; now?: () => Date;
   /** Browser projects syncAll leaves out of the folder while they have no record (the owner declined the copy). */
   skip?: (id: string) => boolean;
+  /**
+   * False once this engine is stale (the folder was changed or disconnected). Checked when each job
+   * starts and before every folder write, retire, rename or folder removal, every browser save and
+   * every sync record change; the job then rejects with SyncStopped, changing nothing more.
+   */
+  alive?: () => boolean;
+}
+/** A project syncAll left alone this time; at least one field is set. */
+export interface SkippedProject {
+  /** The project's folder, when it has one. */
+  dir?: string;
+  /** The project id, when known (a folder whose project.json couldn't be read has none). */
+  id?: string;
+  /** The project name, when known. */
+  name?: string;
+  /** What failed: reading its files (or a broken project.json), or writing it to the folder. */
+  reason: 'read' | 'write';
 }
 export interface SyncReport {
+  /** False only when the folder itself couldn't be read; then nothing was changed. */
   ok: boolean; imported: string[]; updated: string[]; written: string[];
   /** Ids whose disk version won a both-changed scan; the app version was kept as a conflict copy. */
   conflicts: string[];
+  /** For each conflict: the id it was kept for (`of`, as in `conflicts`) and the conflict copy's new id. */
+  conflictCopies: { of: string; copy: string }[];
+  /**
+   * Projects left untouched because their files couldn't be read or written (or their project.json
+   * is broken, or a photo it names is missing); everything else still synced.
+   */
+  skipped: SkippedProject[];
   /** Every project currently missing from the folder. */
   missing: string[];
 }
-
-type FileRec = SyncRecord['files'][string];
 
 /** A project folder as read during a scan. */
 interface Scan {
@@ -36,7 +62,7 @@ interface Scan {
 interface Source { name: string; key?: string; blob?: Blob; hash: string; info?: FileInfo }
 
 type Action =
-  | { kind: 'none'; id: string; rec: SyncRecord; changed: boolean }
+  | { kind: 'none' | 'adopt'; id: string; rec: SyncRecord; changed: boolean }
   | { kind: 'write'; id: string; rec?: SyncRecord }
   | { kind: 'import' | 'update' | 'conflict'; id: string; scan: Scan; sources: Source[]; rec?: SyncRecord;
       /** The browser copy's updatedAt when the scan read it (null: none). */
@@ -44,117 +70,45 @@ type Action =
   | { kind: 'missing'; id: string; rec: SyncRecord }
   | { kind: 'drop'; id: string };
 
+/** Drops unset fields so a report entry only carries what is known. */
+const skipEntry = (dir?: string, id?: string | null, name?: string | null, reason: 'read' | 'write' = 'read'): SkippedProject => ({
+  ...(dir ? { dir } : {}), ...(id ? { id } : {}), ...(name != null ? { name } : {}), reason,
+});
+
 export function createFolderSync(deps: SyncDeps) {
-  const { folder, store, photos } = deps;
+  const { store, photos } = deps;
+  const raw = deps.folder;
   const now = deps.now ?? (() => new Date());
+  /** Throws SyncStopped once this engine is stale. */
+  const live = (): void => {
+    if (deps.alive && !deps.alive()) throw new SyncStopped();
+  };
+  /** The folder, with every change refused once the engine is stale. Calls go to deps.folder each time. */
+  const folder: ProjectFolder = {
+    get name() { return raw.name; },
+    listDirs: () => raw.listDirs(),
+    listFiles: (dir) => raw.listFiles(dir),
+    read: (dir, file) => raw.read(dir, file),
+    write: async (dir, file, data) => { live(); await raw.write(dir, file, data); },
+    retire: async (dir, file) => { live(); await raw.retire(dir, file); },
+    renameDir: async (from, to) => { live(); await raw.renameDir(from, to); },
+    removeEmptyDir: async (dir) => { live(); await raw.removeEmptyDir(dir); },
+  };
+  const record = (id: string, rec: SyncRecord | null): void => {
+    live();
+    setRecord(id, rec);
+  };
+  const doSave = createSaver(raw, photos, record, live);
 
   let chain: Promise<unknown> = Promise.resolve();
   /** Runs folder operations one at a time; a failure doesn't stop the ones queued after it. */
   function enqueue<T>(fn: () => Promise<T>): Promise<T> {
-    const run = chain.then(fn);
+    const run = chain.then(() => {
+      live();
+      return fn();
+    });
     chain = run.catch(() => undefined);
     return run;
-  }
-
-  /** A file's hash, reusing the recorded one when size and lastModified are unchanged. */
-  async function hashFile(dir: string, info: FileInfo, rec?: FileRec): Promise<{ hash: string; blob?: Blob }> {
-    if (rec && rec.size === info.size && rec.lastModified === info.lastModified) return { hash: rec.hash };
-    const blob = await folder.read(dir, info.name);
-    if (!blob) throw new Error(`Could not read ${dir}/${info.name}`);
-    return { hash: await sha256(blob), blob };
-  }
-
-  /**
-   * Writes the browser copy `p` to its folder. Returns false, writing nothing, when the project is
-   * missing, its folder is gone, or anything in it changed on disk since the last sync (the next
-   * syncAll handles those). With `fresh`, any record is ignored and a new folder is made.
-   */
-  async function doSave(p: Project, fresh = false): Promise<boolean> {
-    const rec = fresh ? undefined : readSync()[p.id];
-    if (rec?.missing) return false;
-    const dirs = await folder.listDirs();
-    let dir: string;
-    let infos: FileInfo[] = [];
-    if (rec) {
-      if (!dirs.includes(rec.dir)) return false;
-      infos = await folder.listFiles(rec.dir);
-      const onDisk = infos.some((i) => i.name === JSON_FILE) ? await folder.read(rec.dir, JSON_FILE) : null;
-      if (!onDisk || (await sha256(onDisk)) !== rec.jsonHash) return false;
-      for (const [name, e] of Object.entries(rec.files)) {
-        const info = infos.find((i) => i.name === name);
-        if (info && (await hashFile(rec.dir, info, e)).hash !== e.hash) return false;
-      }
-      // Only a renamed project renames its folder; a folder renamed in Finder keeps its name.
-      if (jsonName(await readText(onDisk)) === p.name) dir = rec.dir;
-      else {
-        const target = uniqueName(safeName(p.name), new Set(dirs.filter((d) => d !== rec.dir)));
-        dir = target.toLowerCase() === rec.dir.toLowerCase() ? rec.dir : target;
-      }
-      if (dir !== rec.dir) await folder.renameDir(rec.dir, dir);
-    } else {
-      dir = uniqueName(safeName(p.name), new Set(dirs));
-    }
-    const recFiles = rec?.files ?? {};
-    const present = new Set(infos.map((i) => i.name));
-
-    // Types for naming: from the recorded file when the key is already on disk, else from the stored photo.
-    const types: Record<string, string> = {};
-    const blobs = new Map<string, Blob>();
-    for (const k of projectPhotoKeys(p)) {
-      const known = Object.keys(recFiles).find((n) => recFiles[n].key === k && present.has(n));
-      if (known) { types[k] = typeOfName(known); continue; }
-      const b = await photos.get(k);
-      if (b) { blobs.set(k, b); types[k] = b.type; }
-    }
-    const files = planFiles(p, types);
-    const want = slots(p, files);
-    const toWrite = want.filter((w) => !(recFiles[w.name]?.key === w.key && present.has(w.name)));
-    // Every file to write needs its bytes before anything moves: the photo store, else the recorded file on disk.
-    for (const w of toWrite) {
-      if (blobs.has(w.key)) continue;
-      let b = await photos.get(w.key);
-      const known = Object.keys(recFiles).find((n) => recFiles[n].key === w.key && present.has(n));
-      if (!b && known) {
-        // Into memory first: the disk file may be retired below, which can make a File unreadable.
-        const f = await folder.read(dir, known);
-        if (f) b = new Blob([await f.arrayBuffer()], { type: f.type });
-      }
-      if (b) blobs.set(w.key, b);
-    }
-    // A slot with no bytes anywhere is left out rather than pointing at a file that doesn't exist.
-    const dropped = new Set(want.filter((w) => !blobs.has(w.key) && toWrite.includes(w)).map((w) => w.name));
-    if (dropped.size > 0) {
-      if (files.room && dropped.has(files.room)) files.room = null;
-      if (files.outline && dropped.has(files.outline)) files.outline = null;
-      for (const [fid, n] of Object.entries(files.art)) if (dropped.has(n)) delete files.art[fid];
-    }
-    const kept = want.filter((w) => !dropped.has(w.name));
-    const keptNames = new Set(kept.map((w) => w.name));
-    const writes = toWrite.filter((w) => !dropped.has(w.name));
-
-    // Old or replaced files go to Deleted projects first; write never lands on an existing photo file.
-    const retire = new Set<string>();
-    for (const w of writes) if (present.has(w.name)) retire.add(w.name);
-    for (const n of Object.keys(recFiles)) if (!keptNames.has(n) && present.has(n)) retire.add(n);
-    for (const n of retire) await folder.retire(dir, n);
-
-    const hashes = new Map<string, string>();
-    for (const w of writes) {
-      const b = blobs.get(w.key)!;
-      await folder.write(dir, w.name, b);
-      hashes.set(w.name, await sha256(b));
-    }
-    const json = toFolderJson(p, files);
-    await folder.write(dir, JSON_FILE, json);
-
-    const after = await folder.listFiles(dir);
-    const out: SyncRecord = { dir, updatedAt: p.updatedAt, jsonHash: await sha256(json), files: {} };
-    for (const w of kept) {
-      const m = after.find((i) => i.name === w.name);
-      if (m) out.files[w.name] = { hash: hashes.get(w.name) ?? recFiles[w.name].hash, key: w.key, size: m.size, lastModified: m.lastModified };
-    }
-    setRecord(p.id, out);
-    return true;
   }
 
   /**
@@ -165,6 +119,7 @@ export function createFolderSync(deps: SyncDeps) {
    */
   async function importScan(scan: Scan, sources: Source[], rec: SyncRecord | undefined, conflict: boolean, seen: string | null): Promise<Project | null> {
     if (scan.newText !== undefined) await folder.write(scan.dir, JSON_FILE, scan.newText);
+    live();
     const keys = new Map<string, string>();
     for (const s of sources) keys.set(s.name, s.key ?? (await photos.put(s.blob!)));
     const p = structuredClone(scan.project);
@@ -176,6 +131,7 @@ export function createFolderSync(deps: SyncDeps) {
       const n = scan.files.art[f.id];
       f.art.imageKey = n ? (keys.get(n) ?? null) : null;
     }
+    live();
     const app = store.load(p.id);
     let copy: Project | null = null;
     if (app && (conflict || app.updatedAt !== seen)) {
@@ -194,28 +150,88 @@ export function createFolderSync(deps: SyncDeps) {
         ? { hash: s.hash, key, size: s.info.size, lastModified: s.info.lastModified }
         : { ...rec!.files[s.name], key };
     }
-    setRecord(p.id, out);
+    record(p.id, out);
     return copy;
   }
 
-  /** Reads the whole folder and decides what to do, changing nothing. Throws on any folder error. */
-  async function readPlan(): Promise<Action[]> {
+  /** The action for one scanned project, or null (with a reason) when it must be skipped. Throws on a read error. */
+  async function planOne(id: string, s: Scan, isFresh: boolean, records: Record<string, SyncRecord>, stored: Set<string>): Promise<Action | null> {
+    const rec = isFresh ? undefined : records[id];
+    const browser = isFresh ? null : store.load(id);
+    const hashes = new Map<string, { hash: string; blob?: Blob }>();
+    for (const name of referencedFiles(s.files)) {
+      const info = s.infos.find((i) => i.name === name);
+      if (info) hashes.set(name, await hashFile(folder, s.dir, info, rec?.files[name]));
+    }
+    let kind: 'none' | 'write' | 'import' | 'update' | 'conflict';
+    if (!browser) kind = 'import';
+    else if (!rec) kind = s.project.updatedAt === browser.updatedAt ? 'update' : 'conflict';
+    else {
+      const diskChanged = s.jsonHash !== rec.jsonHash || [...hashes].some(([n, h]) => h.hash !== rec.files[n]?.hash);
+      const appChanged = browser.updatedAt !== rec.updatedAt;
+      kind = diskChanged ? (appChanged ? 'conflict' : 'update') : appChanged ? 'write' : 'none';
+    }
+    if (kind === 'conflict' && browser) {
+      // Already the same project (e.g. the record was lost after a write): adopt it, no conflict copy.
+      const adopted = await adoption(photos, s, hashes, browser, rec);
+      if (adopted) return { kind: 'adopt', id, rec: adopted, changed: true };
+    }
+    const relinked = rec ? { ...rec, dir: s.dir, missing: undefined } : undefined;
+    if (kind === 'none') {
+      // Refresh sizes and dates of files whose content was confirmed unchanged, for the fast path next time.
+      const files = { ...rec!.files };
+      for (const [n, h] of hashes) {
+        const info = s.infos.find((i) => i.name === n)!;
+        if (h.blob) files[n] = { ...files[n], size: info.size, lastModified: info.lastModified };
+      }
+      const changed = rec!.dir !== s.dir || !!rec!.missing || [...hashes.values()].some((h) => h.blob);
+      return { kind, id, rec: { ...relinked!, files }, changed };
+    }
+    if (kind === 'write') return { kind, id, rec: relinked };
+    // Imports: reuse a stored key for an unchanged (or vanished) recorded file, else read the file.
+    if (s.project.room && !s.files.room) return null;
+    const sources: Source[] = [];
+    for (const name of referencedFiles(s.files)) {
+      const h = hashes.get(name);
+      const e = rec?.files[name];
+      const info = s.infos.find((i) => i.name === name);
+      if (e && stored.has(e.key) && (!h || h.hash === e.hash)) { sources.push({ name, key: e.key, hash: e.hash, info }); continue; }
+      const blob = h ? (h.blob ?? (await folder.read(s.dir, name))) : null;
+      if (!h || !blob) return null; // a photo it names is missing or unreadable, and not stored
+      sources.push({ name, blob, hash: h.hash, info });
+    }
+    return { kind, id, scan: s, sources, rec, seen: browser?.updatedAt ?? null };
+  }
+
+  /**
+   * Reads the whole folder and decides what to do, changing nothing. Throws only when the folder
+   * itself can't be listed; a project whose files can't be read is skipped.
+   */
+  async function readPlan(): Promise<{ actions: Action[]; skipped: SkippedProject[] }> {
     const records = readSync();
     const dirs = (await folder.listDirs()).sort();
     const stored = new Set(await photos.keys());
     const scans: Scan[] = [];
+    const skipped: SkippedProject[] = [];
+    /** Folders left alone: never marked missing, never given a record's id. */
     const broken = new Set<string>();
+    /** Ids named by unreadable project.json files: those projects are already in the folder, so never written anew. */
+    const brokenIds = new Set<string>();
     for (const dir of dirs) {
-      const infos = await folder.listFiles(dir);
-      if (!infos.some((i) => i.name === JSON_FILE)) continue;
-      const blob = await folder.read(dir, JSON_FILE);
-      if (!blob) continue;
-      const text = await readText(blob);
+      let text: string | null = null;
       try {
-        const { project, files } = fromFolderJson(text);
+        const infos = await folder.listFiles(dir);
+        if (!infos.some((i) => i.name === JSON_FILE)) continue;
+        const blob = await folder.read(dir, JSON_FILE);
+        if (!blob) throw new Error(`Could not read ${dir}/${JSON_FILE}`);
+        text = await readText(blob);
+        const { project, files } = fromFolderJson(text); // a broken project.json is left alone
         scans.push({ dir, infos, text, project, files, jsonHash: await sha256(blob), hasId: jsonId(text) !== null });
       } catch {
-        broken.add(dir); // a broken project.json is left alone
+        broken.add(dir);
+        const id = text === null ? null : jsonId(text);
+        if (id) brokenIds.add(id);
+        skipped.push(skipEntry(dir, id, text === null ? null : jsonName(text)));
       }
     }
 
@@ -235,55 +251,23 @@ export function createFolderSync(deps: SyncDeps) {
       groups.set(s.project.id, [...(groups.get(s.project.id) ?? []), s]);
     }
     for (const [id, group] of groups) {
-      const keeper = group.find((s) => s.dir === records[id]?.dir) ?? group[0];
-      byId.set(id, keeper);
+      const recDir = records[id]?.dir;
+      // The recorded folder couldn't be read this time: it keeps the id, so the readable copies don't take it.
+      const keeper = recDir !== undefined && broken.has(recDir) ? undefined : (group.find((s) => s.dir === recDir) ?? group[0]);
+      if (keeper) byId.set(id, keeper);
       for (const s of group) if (s !== keeper) giveNewId(s);
     }
     for (const s of scans) if (!s.hasId) giveNewId(s);
 
     const actions: Action[] = [];
     for (const [id, s] of byId) {
-      const rec = fresh.has(s) ? undefined : records[id];
-      const browser = fresh.has(s) ? null : store.load(id);
-      const hashes = new Map<string, { hash: string; blob?: Blob }>();
-      for (const name of referencedFiles(s.files)) {
-        const info = s.infos.find((i) => i.name === name);
-        if (info) hashes.set(name, await hashFile(s.dir, info, rec?.files[name]));
+      try {
+        const a = await planOne(id, s, fresh.has(s), records, stored);
+        if (a) actions.push(a);
+        else skipped.push(skipEntry(s.dir, id, s.project.name));
+      } catch {
+        skipped.push(skipEntry(s.dir, id, s.project.name));
       }
-      let kind: 'none' | 'write' | 'import' | 'update' | 'conflict';
-      if (!browser) kind = 'import';
-      else if (!rec) kind = s.project.updatedAt === browser.updatedAt ? 'update' : 'conflict';
-      else {
-        const diskChanged = s.jsonHash !== rec.jsonHash || [...hashes].some(([n, h]) => h.hash !== rec.files[n]?.hash);
-        const appChanged = browser.updatedAt !== rec.updatedAt;
-        kind = diskChanged ? (appChanged ? 'conflict' : 'update') : appChanged ? 'write' : 'none';
-      }
-      const relinked = rec ? { ...rec, dir: s.dir, missing: undefined } : undefined;
-      if (kind === 'none') {
-        // Refresh sizes and dates of files whose content was confirmed unchanged, for the fast path next time.
-        const files = { ...rec!.files };
-        for (const [n, h] of hashes) {
-          const info = s.infos.find((i) => i.name === n)!;
-          if (h.blob) files[n] = { ...files[n], size: info.size, lastModified: info.lastModified };
-        }
-        const changed = rec!.dir !== s.dir || !!rec!.missing || [...hashes.values()].some((h) => h.blob);
-        actions.push({ kind, id, rec: { ...relinked!, files }, changed });
-        continue;
-      }
-      if (kind === 'write') { actions.push({ kind, id, rec: relinked }); continue; }
-      // Imports: reuse a stored key for an unchanged (or vanished) recorded file, else read the file.
-      const sources: Source[] = [];
-      let readable = !(s.project.room && !s.files.room);
-      for (const name of referencedFiles(s.files)) {
-        const h = hashes.get(name);
-        const e = rec?.files[name];
-        const info = s.infos.find((i) => i.name === name);
-        if (e && stored.has(e.key) && (!h || h.hash === e.hash)) { sources.push({ name, key: e.key, hash: e.hash, info }); continue; }
-        const blob = h ? (h.blob ?? (await folder.read(s.dir, name))) : null;
-        if (!h || !blob) { readable = false; break; }
-        sources.push({ name, blob, hash: h.hash, info });
-      }
-      if (readable) actions.push({ kind, id, scan: s, sources, rec, seen: browser?.updatedAt ?? null });
     }
 
     for (const [id, rec] of Object.entries(records)) {
@@ -291,53 +275,76 @@ export function createFolderSync(deps: SyncDeps) {
       actions.push(store.load(id) ? { kind: 'missing', id, rec } : { kind: 'drop', id });
     }
     for (const s of store.list()) {
-      if (!records[s.id] && !byId.has(s.id) && !deps.skip?.(s.id)) actions.push({ kind: 'write', id: s.id });
+      if (!records[s.id] && !byId.has(s.id) && !brokenIds.has(s.id) && !deps.skip?.(s.id)) actions.push({ kind: 'write', id: s.id });
     }
-    return actions;
+    return { actions, skipped };
+  }
+
+  /** Carries out one planned action, adding to the report. Throws on any failure. */
+  async function apply(a: Action, report: SyncReport): Promise<void> {
+    switch (a.kind) {
+      case 'none':
+      case 'adopt':
+        if (a.changed) record(a.id, a.rec);
+        return;
+      case 'write': {
+        if (a.rec) record(a.id, a.rec);
+        const p = store.load(a.id);
+        if (p && (await doSave(p))) report.written.push(a.id);
+        return;
+      }
+      case 'import':
+      case 'update':
+      case 'conflict': {
+        const copy = await importScan(a.scan, a.sources, a.rec, a.kind === 'conflict', a.seen);
+        if (!copy) {
+          (a.kind === 'import' ? report.imported : report.updated).push(a.id);
+          return;
+        }
+        report.conflicts.push(a.id);
+        report.conflictCopies.push({ of: a.id, copy: copy.id });
+        try {
+          if (await doSave(copy)) report.written.push(copy.id);
+        } catch (e) {
+          if (e instanceof SyncStopped) throw e;
+          report.skipped.push(skipEntry(undefined, copy.id, copy.name, 'write')); // kept in the browser; written next time
+        }
+        return;
+      }
+      case 'missing':
+        if (!a.rec.missing) record(a.id, { ...a.rec, missing: true });
+        return;
+      case 'drop':
+        record(a.id, null);
+        return;
+    }
+  }
+
+  /** What to name in the report when an action fails. */
+  function skipOf(a: Action): SkippedProject {
+    if ('scan' in a) return skipEntry(a.scan.dir, a.id, a.scan.project.name);
+    const dir = 'rec' in a ? a.rec?.dir : undefined;
+    const name = store.list().find((s) => s.id === a.id)?.name;
+    return skipEntry(dir ?? readSync()[a.id]?.dir, a.id, name, a.kind === 'write' ? 'write' : 'read');
   }
 
   async function syncAll(): Promise<SyncReport> {
-    const report: SyncReport = { ok: true, imported: [], updated: [], written: [], conflicts: [], missing: [] };
-    let actions: Action[];
+    const report: SyncReport = { ok: true, imported: [], updated: [], written: [], conflicts: [], conflictCopies: [], skipped: [], missing: [] };
+    let plan: Awaited<ReturnType<typeof readPlan>>;
     try {
-      actions = await readPlan();
+      plan = await readPlan();
     } catch {
       return { ...report, ok: false };
     }
-    try {
-      for (const a of actions) {
-        switch (a.kind) {
-          case 'none':
-            if (a.changed) setRecord(a.id, a.rec);
-            break;
-          case 'write': {
-            if (a.rec) setRecord(a.id, a.rec);
-            const p = store.load(a.id);
-            if (p && (await doSave(p))) report.written.push(a.id);
-            break;
-          }
-          case 'import':
-          case 'update':
-          case 'conflict': {
-            const copy = await importScan(a.scan, a.sources, a.rec, a.kind === 'conflict', a.seen);
-            if (!copy) {
-              (a.kind === 'import' ? report.imported : report.updated).push(a.id);
-              break;
-            }
-            report.conflicts.push(a.id);
-            if (await doSave(copy)) report.written.push(copy.id);
-            break;
-          }
-          case 'missing':
-            if (!a.rec.missing) setRecord(a.id, { ...a.rec, missing: true });
-            break;
-          case 'drop':
-            setRecord(a.id, null);
-            break;
-        }
+    report.skipped.push(...plan.skipped);
+    for (const a of plan.actions) {
+      live();
+      try {
+        await apply(a, report);
+      } catch (e) {
+        if (e instanceof SyncStopped) throw e;
+        report.skipped.push(skipOf(a)); // that project is left as it was; the rest still sync
       }
-    } catch {
-      report.ok = false;
     }
     report.missing = Object.entries(readSync()).filter(([, r]) => r.missing).map(([id]) => id);
     return report;
@@ -376,7 +383,7 @@ export function createFolderSync(deps: SyncDeps) {
           // Only retire the folder if it isn't now another project's.
           if (owner === null || owner === id) await folder.retire(rec.dir);
         }
-        setRecord(id, null);
+        record(id, null);
       });
     },
     putBack(id: string): Promise<void> {
@@ -386,7 +393,9 @@ export function createFolderSync(deps: SyncDeps) {
         await doSave(p, true);
       });
     },
+    /** Drops a project's record; does nothing once the engine is stale. */
     forget(id: string): void {
+      if (deps.alive && !deps.alive()) return;
       setRecord(id, null);
     },
     copyAll(): Promise<number> {

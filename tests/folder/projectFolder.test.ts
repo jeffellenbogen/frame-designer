@@ -112,6 +112,21 @@ describe('memoryFolder', () => {
     }
     expect(await f.listDirs()).toEqual(['A']);
   });
+
+  it('removeEmptyDir removes only an empty folder', async () => {
+    const f = memoryFolder();
+    await f.write('A', 'a', '1');
+    await expect(f.removeEmptyDir('A')).rejects.toThrow();
+    expect(await text(await f.read('A', 'a'))).toBe('1');
+    f.writeFails = () => true; // a failed write leaves the folder it made, empty, like the real one
+    await expect(f.write('B', 'b', '1')).rejects.toThrow();
+    expect(await f.listDirs()).toEqual(['A', 'B']);
+    expect(await f.listFiles('B')).toEqual([]);
+    await f.removeEmptyDir('B');
+    expect(await f.listDirs()).toEqual(['A']);
+    await f.removeEmptyDir('Nope'); // missing: nothing to do
+    await expect(f.removeEmptyDir(DELETED_DIR)).rejects.toThrow();
+  });
 });
 
 describe('directoryFolder', () => {
@@ -132,5 +147,31 @@ describe('directoryFolder', () => {
       getDirectoryHandle: async () => { throw Object.assign(new Error('denied'), { name: 'NotAllowedError' }); },
     } as unknown as FileSystemDirectoryHandle;
     await expect(directoryFolder(handle).listFiles('Nope')).rejects.toThrow('denied');
+  });
+
+  it('removeEmptyDir removes an empty folder and refuses one with any entry', async () => {
+    const removed: string[] = [];
+    const kids: Record<string, string[]> = { Empty: [], Full: ['room.jpg'] };
+    const dirHandle = (n: string) => ({
+      kind: 'directory',
+      async *entries() { for (const k of kids[n]) yield [k, { kind: 'file' }]; },
+    });
+    const handle = {
+      name: 'Frame Designer',
+      getDirectoryHandle: async (n: string) => {
+        if (!(n in kids)) throw Object.assign(new Error('nf'), { name: 'NotFoundError' });
+        return dirHandle(n);
+      },
+      removeEntry: async (n: string, o?: { recursive?: boolean }) => {
+        if (o?.recursive) throw new Error('never recursive');
+        removed.push(n);
+      },
+    } as unknown as FileSystemDirectoryHandle;
+    const folder = directoryFolder(handle);
+    await folder.removeEmptyDir('Empty');
+    await expect(folder.removeEmptyDir('Full')).rejects.toThrow();
+    await folder.removeEmptyDir('Nope');
+    await expect(folder.removeEmptyDir(DELETED_DIR)).rejects.toThrow();
+    expect(removed).toEqual(['Empty']);
   });
 });
