@@ -6,7 +6,7 @@ import type { FileInfo, ProjectFolder } from './projectFolder';
 import { fromFolderJson, planFiles, safeName, toFolderJson, uniqueName, type FolderFiles } from './format';
 import { sha256 } from './hash';
 import { readSync, setRecord, type SyncRecord } from './syncState';
-import { JSON_FILE, conflictName, jsonId, readText, referencedFiles, slots, typeOfName, withNewId } from './syncPlan';
+import { JSON_FILE, conflictName, jsonId, jsonName, readText, referencedFiles, slots, typeOfName, withNewId } from './syncPlan';
 
 type Store = ReturnType<typeof createStore>;
 
@@ -34,7 +34,9 @@ interface Source { name: string; key?: string; blob?: Blob; hash: string; info?:
 type Action =
   | { kind: 'none'; id: string; rec: SyncRecord; changed: boolean }
   | { kind: 'write'; id: string; rec?: SyncRecord }
-  | { kind: 'import' | 'update' | 'conflict'; id: string; scan: Scan; sources: Source[]; rec?: SyncRecord }
+  | { kind: 'import' | 'update' | 'conflict'; id: string; scan: Scan; sources: Source[]; rec?: SyncRecord;
+      /** The browser copy's updatedAt when the scan read it (null: none). */
+      seen: string | null }
   | { kind: 'missing'; id: string; rec: SyncRecord }
   | { kind: 'drop'; id: string };
 
@@ -78,8 +80,12 @@ export function createFolderSync(deps: SyncDeps) {
         const info = infos.find((i) => i.name === name);
         if (info && (await hashFile(rec.dir, info, e)).hash !== e.hash) return false;
       }
-      const target = uniqueName(safeName(p.name), new Set(dirs.filter((d) => d !== rec.dir)));
-      dir = target.toLowerCase() === rec.dir.toLowerCase() ? rec.dir : target;
+      // Only a renamed project renames its folder; a folder renamed in Finder keeps its name.
+      if (jsonName(await readText(onDisk)) === p.name) dir = rec.dir;
+      else {
+        const target = uniqueName(safeName(p.name), new Set(dirs.filter((d) => d !== rec.dir)));
+        dir = target.toLowerCase() === rec.dir.toLowerCase() ? rec.dir : target;
+      }
       if (dir !== rec.dir) await folder.renameDir(rec.dir, dir);
     } else {
       dir = uniqueName(safeName(p.name), new Set(dirs));
@@ -257,7 +263,7 @@ export function createFolderSync(deps: SyncDeps) {
         if (!h || !blob) { readable = false; break; }
         sources.push({ name, blob, hash: h.hash, info });
       }
-      if (readable) actions.push({ kind, id, scan: s, sources, rec });
+      if (readable) actions.push({ kind, id, scan: s, sources, rec, seen: browser?.updatedAt ?? null });
     }
 
     for (const [id, rec] of Object.entries(records)) {
@@ -292,12 +298,20 @@ export function createFolderSync(deps: SyncDeps) {
           }
           case 'import':
           case 'update':
-            await importScan(a.scan, a.sources, a.rec);
-            (a.kind === 'import' ? report.imported : report.updated).push(a.id);
-            break;
           case 'conflict': {
+            // The browser copy may have been edited while the scan read the folder: then it's a conflict too.
+            const app = store.load(a.id);
+            if (a.kind !== 'conflict' && (!app || app.updatedAt === a.seen)) {
+              await importScan(a.scan, a.sources, a.rec);
+              (a.kind === 'import' ? report.imported : report.updated).push(a.id);
+              break;
+            }
+            if (!app) {
+              await importScan(a.scan, a.sources, a.rec);
+              report.updated.push(a.id);
+              break;
+            }
             // The app version is kept first, under a new id, before the disk version replaces it.
-            const app = store.load(a.id)!;
             const copy: Project = { ...structuredClone(app), id: crypto.randomUUID(), name: conflictName(app.name, now()) };
             const r = store.save(copy);
             if (!r.ok) throw new Error("Couldn't keep the app version as a conflict copy.");

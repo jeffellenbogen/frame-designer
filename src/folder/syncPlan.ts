@@ -36,6 +36,16 @@ export function jsonId(text: string): string | null {
   }
 }
 
+/** The project name written in a project.json text; null when it has none or can't be read. */
+export function jsonName(text: string): string | null {
+  try {
+    const name = projectOf(JSON.parse(text))?.name;
+    return typeof name === 'string' ? name : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The same project.json text with the project's id replaced; everything else is kept. */
 export function withNewId(text: string, id: string): string {
   const data: unknown = JSON.parse(text);

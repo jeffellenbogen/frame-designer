@@ -422,6 +422,54 @@ describe('folder sync', () => {
     expect(await text(await env.folder.read('Smith', 'outline.png'))).toBe('mask-bytes');
   });
 
+  it('an app edit made during a scan is not overwritten by a folder edit', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await env.folder.write('Smith', 'room.jpg', new Blob(['a different room photo'], { type: 'image/jpeg' }));
+    await tick();
+    const read = env.folder.read.bind(env.folder);
+    let edit: (() => void) | null = () => {
+      p.wall.width = 222;
+      env.store.save(p);
+    };
+    env.folder.read = async (dir, file) => {
+      const out = await read(dir, file);
+      if (file === 'room.jpg' && edit) { edit(); edit = null; }
+      return out;
+    };
+    const r = await env.sync.syncAll();
+    env.folder.read = read;
+    expect(r.conflicts).toEqual([p.id]);
+    expect(r.updated).toEqual([]);
+    const widths = env.store.list().map((s) => env.store.load(s.id)!.wall.width);
+    expect(widths).toContain(222);
+  });
+
+  it('a folder renamed in Finder keeps its name when the project is saved', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await env.folder.renameDir('Smith', 'Smith 2025');
+    await env.sync.syncAll();
+    await tick();
+    p.wall.width = 200;
+    env.store.save(p);
+    expect((await env.sync.syncAll()).written).toEqual([p.id]);
+    expect(await env.folder.listDirs()).toEqual(['Smith 2025']);
+    await tick();
+    p.wall.width = 201;
+    env.store.save(p);
+    await env.sync.save(p);
+    expect(await env.folder.listDirs()).toEqual(['Smith 2025']);
+    expect((await diskJson(env, 'Smith 2025')).project.wall.width).toBe(201);
+    // Renaming the project still renames the folder.
+    p.name = 'Jones';
+    env.store.save(p);
+    await env.sync.save(p);
+    expect(await env.folder.listDirs()).toEqual(['Jones']);
+  });
+
   it('sync state round-trips', () => {
     writeSync({ x: { dir: 'D', updatedAt: 'u', jsonHash: 'h', files: {} } });
     expect(readSync().x.dir).toBe('D');
