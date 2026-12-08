@@ -78,6 +78,10 @@ body {
   border-radius: 999px;
   margin-left: 4px;
 }
+.folder-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.folder-status[hidden] { display: none; }
+.folder-saved { color: var(--ok); }
+.folder-disconnected, .folder-error { color: var(--error); }
 
 /* ---------- buttons ---------- */
 .btn {
@@ -373,6 +377,12 @@ body {
 .project-info { display: flex; flex-direction: column; min-width: 0; }
 .project-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-meta { font-size: 12.5px; color: var(--muted); }
+.project-missing { font-size: 12px; font-weight: 600; color: var(--error); }
+.folder-row { display: flex; gap: 8px; padding: 6px 20px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+.folder-row[hidden] { display: none; }
+.folder-row-label { font-weight: 600; }
+.folder-row-name { font-family: var(--mono); }
+.folder-row-hint { color: var(--muted); }
 .project-actions { display: flex; gap: 4px; flex-shrink: 0; }
 
 /* ---------- room calibration overlay ---------- */

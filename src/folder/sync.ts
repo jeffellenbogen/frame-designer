@@ -10,7 +10,11 @@ import { JSON_FILE, conflictName, jsonId, jsonName, readText, referencedFiles, s
 
 type Store = ReturnType<typeof createStore>;
 
-export interface SyncDeps { folder: ProjectFolder; store: Store; photos: PhotoStore; now?: () => Date }
+export interface SyncDeps {
+  folder: ProjectFolder; store: Store; photos: PhotoStore; now?: () => Date;
+  /** Browser projects syncAll leaves out of the folder while they have no record (the owner declined the copy). */
+  skip?: (id: string) => boolean;
+}
 export interface SyncReport {
   ok: boolean; imported: string[]; updated: string[]; written: string[];
   /** Ids whose disk version won a both-changed scan; the app version was kept as a conflict copy. */
@@ -283,7 +287,7 @@ export function createFolderSync(deps: SyncDeps) {
       actions.push(store.load(id) ? { kind: 'missing', id, rec } : { kind: 'drop', id });
     }
     for (const s of store.list()) {
-      if (!records[s.id] && !byId.has(s.id)) actions.push({ kind: 'write', id: s.id });
+      if (!records[s.id] && !byId.has(s.id) && !deps.skip?.(s.id)) actions.push({ kind: 'write', id: s.id });
     }
     return actions;
   }

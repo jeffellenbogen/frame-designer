@@ -383,6 +383,16 @@ describe('folder sync', () => {
     expect(await names(env, 'Smith')).toContain('project.json');
   });
 
+  it('syncAll leaves skipped never-synced projects out; copyAll still writes them', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    const sync = createFolderSync({ folder: env.folder, store: env.store, photos: env.photos, skip: (id) => id === p.id });
+    expect((await sync.syncAll()).written).toEqual([]);
+    expect(await env.folder.listDirs()).toEqual([]);
+    expect(await sync.copyAll()).toBe(1);
+    expect(await env.folder.listDirs()).toEqual(['Smith']);
+  });
+
   it('after sync state is cleared, a project already in the folder is matched, not duplicated', async () => {
     const env = setup();
     const p = await roomProject(env);

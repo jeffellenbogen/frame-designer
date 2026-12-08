@@ -5,6 +5,7 @@ import { claimPhotos, prunePhotos, type PhotoStore } from '../model/photoStore';
 import { dataUrlToBlob, migrateArtImages, projectPhotoKeys } from '../model/projectPhotos';
 import { computeFrame } from '../calc/frameGeometry';
 import { button, el } from './fields';
+import type { FolderControl } from './folderControl';
 
 export type Store = ReturnType<typeof createStore>;
 
@@ -20,6 +21,8 @@ export interface ProjectsDeps {
   /** The open project was deleted: drop pending edits and open another one. */
   currentDeleted: () => void;
   photos: PhotoStore;
+  /** The project folder; the dialog shows its controls when the browser supports folders. */
+  folder?: FolderControl;
 }
 
 const LAST_KEY = 'fd:last';
@@ -191,11 +194,13 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     if (items.length === 0) list.append(el('li', 'empty', 'No saved projects.'));
     for (const s of items) {
       const isCurrent = s.id === deps.current().id;
+      const missing = !!deps.folder?.missing(s.id);
       const li = el('li', `project-item${isCurrent ? ' current' : ''}`);
       const info = el('div', 'project-info');
       const when = new Date(s.updatedAt);
       info.append(
         el('span', 'project-name', s.name || 'Untitled'),
+        ...(missing ? [el('span', 'project-missing', 'Missing from folder')] : []),
         el('span', 'project-meta', `${MODE_LABEL[s.mode] ?? s.mode} · ${Number.isNaN(when.getTime()) ? '' : when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}${isCurrent ? ' · open now' : ''}`),
       );
       const actions = el('div', 'project-actions');
@@ -210,6 +215,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
           deps.flush();
           try {
             const copy = store.duplicate(s.id);
+            deps.folder?.saved(copy);
             say(`Made “${copy.name}”.`);
           } catch (e) {
             say(e instanceof Error ? e.message : "Couldn't duplicate the project.", true);
@@ -219,15 +225,54 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
         button('Delete', () => {
           if (!confirm(`Delete “${s.name}”? This can't be undone.`)) return;
           store.remove(s.id);
+          deps.folder?.removed(s.id); // its folder moves to Deleted projects
           if (isCurrent) deps.currentDeleted();
           prunePhotosFor(store, deps.photos);
           say(`Deleted “${s.name}”.`);
           draw();
         }, 'btn btn-small btn-quiet btn-danger'),
       );
+      if (missing) actions.prepend(...missingActions(s.id, s.name, isCurrent));
       li.append(info, actions);
       list.append(li);
     }
+  };
+
+  const missingActions = (id: string, name: string, isCurrent: boolean) => [
+    button('Put back in folder', () => {
+      deps.folder?.putBack(id).then(() => draw()).catch(() => say("Couldn't put the project back in the folder.", true));
+    }, 'btn btn-small'),
+    button('Remove', () => {
+      if (!confirm(`Remove “${name}” from this browser too?`)) return;
+      store.remove(id);
+      deps.folder?.forget(id);
+      if (isCurrent) deps.currentDeleted();
+      prunePhotosFor(store, deps.photos);
+      say(`Removed “${name}”.`);
+      draw();
+    }, 'btn btn-small btn-quiet btn-danger'),
+  ];
+
+  const folderRow = el('div', 'folder-row');
+  const drawFolder = () => {
+    const f = deps.folder;
+    folderRow.hidden = !f || f.state() === 'unsupported';
+    if (!f || folderRow.hidden) return;
+    const after = (p: Promise<unknown>) => p.then(() => { drawFolder(); draw(); });
+    if (f.state() === 'none') {
+      folderRow.replaceChildren(
+        el('span', 'folder-row-label', 'Folder'),
+        button('Choose folder…', () => after(f.choose()), 'btn btn-small'),
+        el('span', 'folder-row-hint', 'Keep projects and photos as files in a folder you choose.'),
+      );
+      return;
+    }
+    folderRow.replaceChildren(
+      el('span', 'folder-row-label', 'Folder'),
+      el('span', 'folder-row-name', f.folderName() ?? ''),
+      button('Change…', () => after(f.choose()), 'btn btn-small'),
+      button('Disconnect', () => after(f.disconnect()), 'btn btn-small btn-quiet'),
+    );
   };
 
   const newChoice = el('div', 'new-choice');
@@ -278,8 +323,10 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     }),
     fileInput,
   );
-  dialog.append(head, toolbar, newChoice, message, list);
+  dialog.append(head, folderRow, toolbar, newChoice, message, list);
   document.body.append(dialog);
+  drawFolder();
   draw();
   dialog.showModal();
+  deps.folder?.refresh().then(() => { drawFolder(); draw(); }).catch(() => { /* the header status shows it */ });
 }
