@@ -303,6 +303,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
           : "Couldn't save the imported project.", true);
         return;
       }
+      deps.folder?.saved(p); // opening it no longer saves it again, so the folder hears about it here
       deps.open(p);
       if (!notice) { close(); return; }
       say(notice); // stays open so the notice is seen; the imported project is open behind

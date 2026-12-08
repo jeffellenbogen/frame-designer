@@ -64,8 +64,9 @@ export async function mountApp(root: HTMLElement): Promise<void> {
   let form: FrameForm | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   const folder = createFolderControl({
-    store, photos, current: () => project, notify: showBanner, flush: () => { if (saveTimer !== undefined) flushSave(); },
-    reopen: p => { clearTimeout(saveTimer); saveTimer = undefined; openProject(p); }, // the folder's version replaces it
+    store, photos, current: () => project, notify: showBanner, unsaved: () => saveTimer !== undefined,
+    flush: () => { if (saveTimer !== undefined) flushSave(); },
+    reopen: p => { clearTimeout(saveTimer); saveTimer = undefined; openProject(p); }, // unsaved edits were kept as a copy
   });
 
   // ---------- layout ----------
@@ -261,12 +262,9 @@ export async function mountApp(root: HTMLElement): Promise<void> {
     clearTimeout(saveTimer);
     saveTimer = undefined;
     undo.checkpoint();
-    const r = store.save(project);
-    if (r.ok) {
-      if (bannerText.textContent === QUOTA_MSG || bannerText.textContent === SAVE_FAIL_MSG) banner.hidden = true;
-      folder.saved(project); // after the browser save stamped updatedAt
-      return;
-    }
+    const r = folder.persist(project); // browser copy, then folder; null when nothing changed
+    if (r?.ok && (bannerText.textContent === QUOTA_MSG || bannerText.textContent === SAVE_FAIL_MSG)) banner.hidden = true;
+    if (!r || r.ok) return;
     showBanner(r.reason === 'quota' ? QUOTA_MSG : SAVE_FAIL_MSG);
   }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
-import { createFolderControl } from '../src/ui/folderControl';
+import { createFolderControl, type FolderControlDeps } from '../src/ui/folderControl';
 import { memoryFolder } from '../src/folder/projectFolder';
 import { planFiles, toFolderJson } from '../src/folder/format';
 import { readSync } from '../src/folder/syncState';
@@ -27,7 +27,7 @@ function fakeHandles(opts: { supported?: boolean; saved?: string | null; perm?: 
   return h as typeof h & typeof Handles;
 }
 
-function setup(handles: ReturnType<typeof fakeHandles>, current?: Project) {
+function setup(handles: ReturnType<typeof fakeHandles>, current?: Project, extra: Partial<FolderControlDeps> = {}) {
   const store = createStore(localStorage);
   const photos = createPhotoStore(new IDBFactory());
   const folder = memoryFolder();
@@ -36,7 +36,7 @@ function setup(handles: ReturnType<typeof fakeHandles>, current?: Project) {
   const reopen = vi.fn();
   const notify = vi.fn();
   const control = createFolderControl({
-    store, photos, current: () => open, reopen, notify, handles, folderFor: () => folder,
+    store, photos, current: () => open, reopen, notify, handles, folderFor: () => folder, ...extra,
   });
   return { store, photos, folder, open, reopen, notify, control };
 }
@@ -228,5 +228,73 @@ describe('createFolderControl', () => {
     await settle();
     expect(await env.folder.listDirs()).toEqual([]);
     expect(env.folder.deletedNames().length).toBeGreaterThan(0);
+  });
+
+  it('edits made during a scan that reopens the open project are kept as a conflict copy', async () => {
+    let unsaved = false;
+    const flush = vi.fn();
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }), undefined, { flush, unsaved: () => unsaved });
+    await env.control.start();
+    const json = JSON.parse(await readText((await env.folder.read('Open one', 'project.json'))!));
+    json.project.wall.width = 200;
+    await env.folder.write('Open one', 'project.json', JSON.stringify(json));
+    // The owner keeps typing while the scan runs: the edit sits in the app's save timer.
+    const listDirs = env.folder.listDirs.bind(env.folder);
+    env.folder.listDirs = async () => {
+      if (!unsaved) { unsaved = true; env.open.wall.width = 150; }
+      return listDirs();
+    };
+    await env.control.refresh();
+    expect(flush).toHaveBeenCalled();
+    expect(env.reopen).toHaveBeenCalledTimes(1);
+    expect(env.reopen.mock.calls[0][0].wall.width).toBe(200);
+    const copy = env.store.list().find((s) => s.name.startsWith('Open one (conflict copy '));
+    expect(copy).toBeTruthy();
+    expect(env.store.load(copy!.id)!.wall.width).toBe(150);
+    expect(env.notify.mock.calls.at(-1)![0]).toBe(`Kept both versions of “Open one”: your changes are in “${copy!.name}”.`);
+    await settle();
+    expect(await env.folder.listDirs()).toContain(copy!.name);
+  });
+
+  it('persist leaves an unchanged project alone and saves and writes a changed one', async () => {
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }));
+    await env.control.start();
+    const disk = async () => readText((await env.folder.read('Open one', 'project.json'))!);
+    const before = await disk();
+    const loaded = env.store.load(env.open.id)!;
+    const stamp = loaded.updatedAt;
+    await settle();
+    expect(env.control.persist(loaded)).toBeNull();
+    expect(env.store.load(env.open.id)!.updatedAt).toBe(stamp);
+    await settle();
+    expect(await disk()).toBe(before);
+    loaded.wall.width = 222;
+    expect(env.control.persist(loaded)).toEqual({ ok: true });
+    expect(env.store.load(env.open.id)!.wall.width).toBe(222);
+    await settle();
+    expect(JSON.parse(await disk()).project.wall.width).toBe(222);
+  });
+
+  it('a relaunch that only opens the project takes a newer disk version without a conflict copy', async () => {
+    const handles = fakeHandles({ saved: 'Frame Designer', perm: 'granted' });
+    const env = setup(handles);
+    await env.control.start();
+    const json = JSON.parse(await readText((await env.folder.read('Open one', 'project.json'))!));
+    json.project.wall.width = 200;
+    await env.folder.write('Open one', 'project.json', JSON.stringify(json));
+    await settle();
+    // Next launch: the app opens the last project and its first save runs before the folder connects.
+    const open = env.store.load(env.open.id)!;
+    const notify = vi.fn();
+    const reopen = vi.fn();
+    const again = createFolderControl({
+      store: env.store, photos: env.photos, current: () => open, reopen, notify, handles, folderFor: () => env.folder,
+    });
+    again.persist(open);
+    await again.start();
+    expect(notify).not.toHaveBeenCalled();
+    expect(env.store.list()).toHaveLength(1);
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(env.store.load(env.open.id)!.wall.width).toBe(200);
   });
 });

@@ -1,6 +1,6 @@
 import type { Project } from '../model/types';
 import type { PhotoStore } from '../model/photoStore';
-import type { createStore } from '../model/store';
+import type { SaveResult, createStore } from '../model/store';
 import * as handleModule from '../folder/handle';
 import { directoryFolder, type ProjectFolder } from '../folder/projectFolder';
 import { createFolderSync, type SyncReport } from '../folder/sync';
@@ -26,7 +26,12 @@ export interface FolderControlDeps {
   folderFor?: (h: FileSystemDirectoryHandle) => ProjectFolder;
   /** Writes the open project's pending edits to the browser copy before a scan reads it. */
   flush?: () => void;
+  /** True while the open project has edits not yet saved to the browser copy (the app's save timer). */
+  unsaved?: () => boolean;
 }
+
+/** The project's content apart from its save stamp. */
+const contentKey = (p: Project): string => JSON.stringify({ ...p, updatedAt: '' });
 
 /** Browser projects the owner chose not to copy into the folder (left out of syncAll until they are saved). */
 const SKIP_KEY = 'fd:folder-skip';
@@ -139,12 +144,18 @@ export function createFolderControl(deps: FolderControlDeps) {
         ?? conflictName(was, new Date());
       lines.push(`Kept both versions of ${q(was)}: your changes are in ${q(copy)}.`);
     }
-    if (lines.length) deps.notify(lines.join(' '));
-    const cur = deps.current().id;
-    if ([...r.imported, ...r.updated, ...r.conflicts].includes(cur)) {
-      const p = store.load(cur);
-      if (p) deps.reopen(p);
+    const open = deps.current();
+    const p = [...r.imported, ...r.updated, ...r.conflicts].includes(open.id) ? store.load(open.id) : null;
+    // Edits made while the scan ran haven't reached the browser copy; reopening would drop them.
+    if (p && deps.unsaved?.()) {
+      const copy: Project = { ...structuredClone(open), id: crypto.randomUUID(), name: conflictName(open.name, new Date()) };
+      if (store.save(copy).ok) {
+        lines.push(`Kept both versions of ${q(open.name)}: your changes are in ${q(copy.name)}.`);
+        saved(copy);
+      }
     }
+    if (lines.length) deps.notify(lines.join(' '));
+    if (p) deps.reopen(p);
   }
 
   async function runSync(): Promise<SyncReport | null> {
@@ -278,6 +289,15 @@ export function createFolderControl(deps: FolderControlDeps) {
     try { await h.saveHandle(null); } catch { /* best-effort */ }
   }
 
+  /** Call after the browser copy saved `p`. Writes it when connected and caught up; otherwise remembers it. */
+  function saved(p: Project): void {
+    if (!supported) return;
+    try {
+      if (connected && ready && !broken) write(p.id);
+      else pending.add(p.id);
+    } catch { /* never into the save path */ }
+  }
+
   render();
   return {
     status,
@@ -285,13 +305,17 @@ export function createFolderControl(deps: FolderControlDeps) {
     choose,
     reconnect,
     disconnect,
-    /** Call after the browser copy saved `p`. Writes it when connected and caught up; otherwise remembers it. */
-    saved(p: Project): void {
-      if (!supported) return;
-      try {
-        if (connected && ready && !broken) write(p.id);
-        else pending.add(p.id);
-      } catch { /* never into the save path */ }
+    saved,
+    /**
+     * The app's save: the browser copy, then the folder. null, saving nothing, when `p` matches the browser
+     * copy apart from updatedAt, so opening a project doesn't count as a change to it.
+     */
+    persist(p: Project): SaveResult | null {
+      const stored = store.load(p.id);
+      if (stored && contentKey(stored) === contentKey(p)) return null;
+      const r = store.save(p);
+      if (r.ok) saved(p); // after store.save stamped updatedAt
+      return r;
     },
     /** A sync for the Projects dialog; null when not connected. */
     async refresh(): Promise<SyncReport | null> {
