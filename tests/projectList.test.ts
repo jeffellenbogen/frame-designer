@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { embeddedPhotos, importProjectWithPhotos, isUsableProject, referencedPhotoKeys } from '../src/ui/projectList';
+import { describe, it, expect, vi } from 'vitest';
+import { migrateStoredProjects, embeddedPhotos, importProjectWithPhotos, isUsableProject, referencedPhotoKeys } from '../src/ui/projectList';
 import { defaultProject } from '../src/model/defaults';
 import { exportProject, importProject } from '../src/model/store';
 import type { PhotoStore } from '../src/model/photoStore';
@@ -158,5 +158,19 @@ describe('referencedPhotoKeys', () => {
     p.room = { photo: { key: 'ph', width: 4, height: 3 }, wallHeight: 92.5, leftWidth: 144, rightWidth: 94, focal35: 26, lines: {}, mask: 'mk' };
     const store = { list: () => [{ id: p.id }], load: () => p } as unknown as Parameters<typeof referencedPhotoKeys>[0];
     expect([...referencedPhotoKeys(store)].sort()).toEqual(['mk', 'ph']);
+  });
+});
+
+describe('migrateStoredProjects', () => {
+  it('does not save a stripped project when the photo store write fails', async () => {
+    const p = defaultProject('wall') as unknown as { schemaVersion: number; id: string; frames: { art: Record<string, unknown> }[] };
+    p.schemaVersion = 1;
+    p.frames[0].art.imageDataUrl = 'data:image/png;base64,AQID';
+    const save = vi.fn();
+    const store = { list: () => [{ id: p.id }], load: () => p, save } as unknown as Parameters<typeof migrateStoredProjects>[0];
+    const failing = { put: async () => { throw new Error('quota'); } } as unknown as PhotoStore;
+    await migrateStoredProjects(store, failing);
+    expect(save).not.toHaveBeenCalled();
+    expect(p.frames[0].art.imageDataUrl).toBe('data:image/png;base64,AQID');
   });
 });

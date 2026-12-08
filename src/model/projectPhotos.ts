@@ -25,19 +25,28 @@ export function projectPhotoKeys(p: Project): string[] {
 /**
  * Schema v1 stored artwork as data URLs inside the project. Moves each into the photo store under
  * `art.imageKey` and marks the project v2. Returns true when the project changed.
+ * A malformed data URL is dropped, but a failed store write throws and leaves the project untouched
+ * (nothing is applied until every image is stored), so the caller can retry later.
  */
 export async function migrateArtImages(p: Project, photos: PhotoStore): Promise<boolean> {
+  const keys = new Map<Record<string, unknown>, string | null>();
+  for (const f of p.frames ?? []) {
+    const art = f.art as Record<string, unknown>;
+    if (typeof art.imageDataUrl !== 'string') continue;
+    let blob: Blob | null = null;
+    try { blob = dataUrlToBlob(art.imageDataUrl); } catch { /* malformed image: dropped */ }
+    keys.set(art, blob ? await photos.put(blob) : null);
+  }
   let changed = (p.schemaVersion as number) !== 2;
   for (const f of p.frames ?? []) {
     const art = f.art as Record<string, unknown>;
-    if ('imageDataUrl' in art) {
-      const url = art.imageDataUrl;
+    if (keys.has(art)) {
+      art.imageKey = keys.get(art);
       delete art.imageDataUrl;
-      let key: string | null = null;
-      if (typeof url === 'string') {
-        try { key = await photos.put(dataUrlToBlob(url)); } catch { /* unreadable image: dropped */ }
-      }
-      art.imageKey = key;
+      changed = true;
+    } else if ('imageDataUrl' in art) {
+      delete art.imageDataUrl;
+      art.imageKey = null;
       changed = true;
     } else if (art.imageKey === undefined) {
       art.imageKey = null;

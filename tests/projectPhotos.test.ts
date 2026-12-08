@@ -39,4 +39,14 @@ describe('migrateArtImages', () => {
     expect(await migrateArtImages(defaultProject('wall'), m.store)).toBe(false);
     expect(m.put).not.toHaveBeenCalled();
   });
+
+  it('leaves the project unchanged when the store write fails', async () => {
+    const p = defaultProject('wall') as unknown as { schemaVersion: number; frames: { art: Record<string, unknown> }[] };
+    p.schemaVersion = 1;
+    p.frames[0].art.imageDataUrl = 'data:image/png;base64,AQID';
+    const failing = { put: async () => { throw new Error('quota'); } } as unknown as PhotoStore;
+    await expect(migrateArtImages(p as unknown as Project, failing)).rejects.toThrow('quota');
+    expect(p.frames[0].art.imageDataUrl).toBe('data:image/png;base64,AQID');
+    expect(p.schemaVersion).toBe(1);
+  });
 });
