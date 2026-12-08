@@ -42,7 +42,7 @@ export function planFiles(p: Project, types: Record<string, string>): FolderFile
   const files: FolderFiles = { room: null, outline: null, art: {} };
   if (p.room) {
     files.room = `room.${extFor(types[p.room.photo.key] ?? '')}`;
-    files.outline = 'outline.png';
+    files.outline = p.room.mask ? 'outline.png' : null;
   }
   const taken = new Set<string>();
   for (const f of p.frames) {

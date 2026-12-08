@@ -34,6 +34,14 @@ describe('folder format', () => {
     expect(f.outline).toBe('outline.png');
   });
 
+  it('plans no outline when the room has no mask', () => {
+    const p = sample();
+    p.room!.mask = null;
+    const f = planFiles(p, types);
+    expect(f.room).toBe('room.heic');
+    expect(f.outline).toBeNull();
+  });
+
   it('plans nothing for a project without room or art', () => {
     const p = defaultProject('wall');
     p.frames = [defaultFrame()];
