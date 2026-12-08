@@ -26,12 +26,12 @@ export interface FolderControlDeps {
   folderFor?: (h: FileSystemDirectoryHandle) => ProjectFolder;
   /** Writes the open project's pending edits to the browser copy before a scan reads it. */
   flush?: () => void;
-  /** True while the open project has edits not yet saved to the browser copy (the app's save timer). */
-  unsaved?: () => boolean;
 }
 
 /** The project's content apart from its save stamp. */
 const contentKey = (p: Project): string => JSON.stringify({ ...p, updatedAt: '' });
+/** The content that counts as an edit: also leaves out the selected frame. */
+const editKey = (p: Project): string => JSON.stringify({ ...p, updatedAt: '', selectedFrameId: null });
 
 /** Browser projects the owner chose not to copy into the folder (left out of syncAll until they are saved). */
 const SKIP_KEY = 'fd:folder-skip';
@@ -80,6 +80,18 @@ export function createFolderControl(deps: FolderControlDeps) {
   /** Bumped on every connect and disconnect, so results of an older connection are dropped. */
   let gen = 0;
   const pending = new Set<string>();
+  /** Per project, the edit key last saved, adopted, or seen at the start of a scan. */
+  const known = new Map<string, string>();
+  /** Notices raised while a sync runs; shown together when it ends. */
+  const notes: string[] = [];
+  let syncing = false;
+  /** The open project's edits couldn't be kept as a conflict copy: don't replace them with the folder version. */
+  let held = false;
+
+  function note(text: string): void {
+    if (syncing) notes.push(text);
+    else deps.notify(text);
+  }
 
   const status = el('span', 'folder-status');
   const label = el('span', 'folder-status-text');
@@ -145,16 +157,15 @@ export function createFolderControl(deps: FolderControlDeps) {
       lines.push(`Kept both versions of ${q(was)}: your changes are in ${q(copy)}.`);
     }
     const open = deps.current();
-    const p = [...r.imported, ...r.updated, ...r.conflicts].includes(open.id) ? store.load(open.id) : null;
-    // Edits made while the scan ran haven't reached the browser copy; reopening would drop them.
-    if (p && deps.unsaved?.()) {
-      const copy: Project = { ...structuredClone(open), id: crypto.randomUUID(), name: conflictName(open.name, new Date()) };
-      if (store.save(copy).ok) {
-        lines.push(`Kept both versions of ${q(open.name)}: your changes are in ${q(copy.name)}.`);
-        saved(copy);
-      }
+    const changed = [...r.imported, ...r.updated, ...r.conflicts].includes(open.id);
+    // A pending save runs persist's stamp check now, keeping edits made during the scan as a conflict copy.
+    if (changed) try { deps.flush?.(); } catch { /* the browser save reports its own errors */ }
+    if (changed && held) {
+      lines.push(`Couldn't keep your changes to ${q(open.name)} as a copy, so the folder's newer version wasn't opened. Export the project to keep your changes.`);
     }
+    lines.unshift(...notes.splice(0));
     if (lines.length) deps.notify(lines.join(' '));
+    const p = changed && !held ? store.load(open.id) : null;
     if (p) deps.reopen(p);
   }
 
@@ -163,11 +174,20 @@ export function createFolderControl(deps: FolderControlDeps) {
     const g = gen;
     if (!s || !connected) return null;
     try { deps.flush?.(); } catch { /* the browser save reports its own errors */ }
+    const cur = deps.current();
+    known.set(cur.id, editKey(cur));
     const before = new Map(store.list().map((x) => [x.id, x.name]));
-    const report = await track(() => s.syncAll()).catch(() => null);
-    if (g !== gen) return report;
-    broken = !report?.ok;
-    if (report) announce(report, before);
+    syncing = true;
+    let report: SyncReport | null = null;
+    try {
+      report = await track(() => s.syncAll()).catch(() => null);
+      if (g !== gen) return report;
+      broken = !report?.ok;
+      if (report) announce(report, before);
+    } finally {
+      syncing = false;
+      if (notes.length) deps.notify(notes.splice(0).join(' '));
+    }
     render();
     return report;
   }
@@ -281,6 +301,7 @@ export function createFolderControl(deps: FolderControlDeps) {
     ready = false;
     broken = false;
     offer = false;
+    held = false;
     pending.clear();
     clearSync();
     writeIds(SKIP_KEY, new Set());
@@ -298,6 +319,20 @@ export function createFolderControl(deps: FolderControlDeps) {
     } catch { /* never into the save path */ }
   }
 
+  /** `p` has edits but its browser copy was replaced: keep them as a conflict copy, or hold them if that fails. */
+  function keepAsCopy(p: Project): SaveResult | null {
+    // No edits since the last save or the start of the scan: the reopen brings the new version.
+    if (known.get(p.id) === editKey(p)) return null;
+    const copy: Project = { ...structuredClone(p), id: crypto.randomUUID(), name: conflictName(p.name, new Date()) };
+    const r = store.save(copy);
+    if (!r.ok) { held = true; return r; }
+    held = false;
+    known.set(p.id, editKey(p));
+    saved(copy);
+    note(`Kept both versions of ${q(p.name)}: your changes are in ${q(copy.name)}.`);
+    return r;
+  }
+
   render();
   return {
     status,
@@ -312,9 +347,14 @@ export function createFolderControl(deps: FolderControlDeps) {
      */
     persist(p: Project): SaveResult | null {
       const stored = store.load(p.id);
+      if (stored && stored.updatedAt !== p.updatedAt) {
+        // Something else (a folder sync) replaced the browser copy since `p` was loaded or saved: never overwrite it.
+        if (editKey(stored) !== editKey(p)) return keepAsCopy(p);
+        p.updatedAt = stored.updatedAt; // same content: adopt the new stamp
+      }
       if (stored && contentKey(stored) === contentKey(p)) return null;
       const r = store.save(p);
-      if (r.ok) saved(p); // after store.save stamped updatedAt
+      if (r.ok) { known.set(p.id, editKey(p)); saved(p); } // after store.save stamped updatedAt
       return r;
     },
     /** A sync for the Projects dialog; null when not connected. */

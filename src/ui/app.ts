@@ -64,9 +64,8 @@ export async function mountApp(root: HTMLElement): Promise<void> {
   let form: FrameForm | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   const folder = createFolderControl({
-    store, photos, current: () => project, notify: showBanner, unsaved: () => saveTimer !== undefined,
-    flush: () => { if (saveTimer !== undefined) flushSave(); },
-    reopen: p => { clearTimeout(saveTimer); saveTimer = undefined; openProject(p); }, // unsaved edits were kept as a copy
+    store, photos, current: () => project, notify: showBanner, flush: () => { if (saveTimer !== undefined) flushSave(); },
+    reopen: p => { clearTimeout(saveTimer); saveTimer = undefined; openProject(p); }, // flush ran first; edits were kept as a copy
   });
 
   // ---------- layout ----------
@@ -138,7 +137,7 @@ export async function mountApp(root: HTMLElement): Promise<void> {
   const viewport = new Viewport(viewportHost);
   const undo = createUndoController({
     project: () => project, flush: flushSave, pointerHost: viewportHost,
-    restore: p => { project = p; rebuild(); flushSave(); },
+    restore: p => { project = { ...p, updatedAt: project.updatedAt }; rebuild(); flushSave(); }, // keep the save stamp
   });
   actions.prepend(undo.el);
   const changed = () => { recompute('all'); refresh(); flushSave(); };

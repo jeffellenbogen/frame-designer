@@ -232,8 +232,9 @@ describe('createFolderControl', () => {
 
   it('edits made during a scan that reopens the open project are kept as a conflict copy', async () => {
     let unsaved = false;
-    const flush = vi.fn();
-    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }), undefined, { flush, unsaved: () => unsaved });
+    // The app's flush: runs the pending save, if any.
+    const flush = vi.fn(() => { if (unsaved) { unsaved = false; env.control.persist(env.open); } });
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }), undefined, { flush });
     await env.control.start();
     const json = JSON.parse(await readText((await env.folder.read('Open one', 'project.json'))!));
     json.project.wall.width = 200;
@@ -296,5 +297,78 @@ describe('createFolderControl', () => {
     expect(env.store.list()).toHaveLength(1);
     expect(reopen).toHaveBeenCalledTimes(1);
     expect(env.store.load(env.open.id)!.wall.width).toBe(200);
+  });
+
+  /** Starts connected, edits Open one on disk, and adds a second project so syncAll has a write after the import. */
+  async function afterImportSetup() {
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }));
+    await env.control.start();
+    const json = JSON.parse(await readText((await env.folder.read('Open one', 'project.json'))!));
+    json.project.wall.width = 200;
+    await env.folder.write('Open one', 'project.json', JSON.stringify(json));
+    saveProject(env.store, 'Later one');
+    /** Runs `fn` once, at the first folder write after the import replaced the browser copy. */
+    const atWrite = (fn: () => void) => {
+      const write = env.folder.write.bind(env.folder);
+      let fired = false;
+      env.folder.write = async (dir, file, data) => {
+        if (!fired && env.store.load(env.open.id)!.wall.width === 200) { fired = true; fn(); }
+        return write(dir, file, data);
+      };
+    };
+    return { env, atWrite };
+  }
+
+  it('a save timer firing after the import but before announce keeps the disk version and copies the edits', async () => {
+    const { env, atWrite } = await afterImportSetup();
+    atWrite(() => {
+      env.open.wall.width = 150;
+      env.control.persist(env.open); // the app's 500 ms timer
+    });
+    await env.control.refresh();
+    await settle();
+    expect(env.store.load(env.open.id)!.wall.width).toBe(200);
+    expect(JSON.parse(await readText((await env.folder.read('Open one', 'project.json'))!)).project.wall.width).toBe(200);
+    expect(env.reopen).toHaveBeenCalledTimes(1);
+    expect(env.reopen.mock.calls[0][0].wall.width).toBe(200);
+    const copy = env.store.list().find((s) => s.name.startsWith('Open one (conflict copy '));
+    expect(copy).toBeTruthy();
+    expect(env.store.load(copy!.id)!.wall.width).toBe(150);
+    expect(env.notify.mock.calls.at(-1)![0]).toContain(`Kept both versions of “Open one”: your changes are in “${copy!.name}”.`);
+    expect(await env.folder.listDirs()).toContain(copy!.name);
+  });
+
+  it('a save with no edits during a scan (selection only) makes no conflict copy', async () => {
+    const { env, atWrite } = await afterImportSetup();
+    let r: unknown = 'not run';
+    atWrite(() => {
+      env.open.selectedFrameId = 'another';
+      r = env.control.persist(env.open);
+    });
+    await env.control.refresh();
+    await settle();
+    expect(r).toBeNull();
+    expect(env.store.list().some((s) => s.name.includes('conflict copy'))).toBe(false);
+    expect(env.store.load(env.open.id)!.wall.width).toBe(200);
+    expect(env.reopen).toHaveBeenCalledTimes(1);
+    expect(env.notify).not.toHaveBeenCalled();
+  });
+
+  it('when the conflict copy cannot be saved, the edits stay open and the owner is told', async () => {
+    const { env, atWrite } = await afterImportSetup();
+    let r: unknown;
+    atWrite(() => {
+      env.open.wall.width = 150;
+      const save = env.store.save;
+      env.store.save = () => ({ ok: false, reason: 'quota' });
+      r = env.control.persist(env.open);
+      env.store.save = save;
+    });
+    await env.control.refresh();
+    expect(r).toEqual({ ok: false, reason: 'quota' });
+    expect(env.reopen).not.toHaveBeenCalled();
+    expect(env.store.load(env.open.id)!.wall.width).toBe(200);
+    expect(env.notify).toHaveBeenCalled();
+    expect(env.notify.mock.calls.at(-1)![0]).toContain('Open one');
   });
 });
