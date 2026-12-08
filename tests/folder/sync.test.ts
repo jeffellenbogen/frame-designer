@@ -652,7 +652,7 @@ describe('folder sync follow-ups', () => {
     env.folder.read = read;
     expect(r.ok).toBe(true);
     expect(r.updated).toEqual([b.id]);
-    expect(r.skipped).toEqual([{ dir: 'A', id: a.id, name: 'A' }]);
+    expect(r.skipped).toEqual([{ dir: 'A', id: a.id, name: 'A', reason: 'read' }]);
     expect(env.store.load(b.id)!.wall.width).toBe(302);
     expect(env.store.load(a.id)!.wall.width).toBe(a.wall.width);
     expect(JSON.stringify(readSync()[a.id])).toBe(recA);
@@ -721,7 +721,7 @@ describe('folder sync follow-ups', () => {
     env.folder.write = write;
     expect(r.ok).toBe(true);
     expect(r.written).toEqual([b.id]);
-    expect(r.skipped).toEqual([{ id: a.id, name: 'A' }]);
+    expect(r.skipped).toEqual([{ id: a.id, name: 'A', reason: 'write' }]);
     expect(readSync()[a.id]).toBeUndefined();
   });
 
@@ -755,29 +755,87 @@ describe('folder sync follow-ups', () => {
     expect((await diskJson(env, 'B')).project.wall.width).not.toBe(202);
   });
 
-  it('a save stops between writes once alive() turns false, and records nothing', async () => {
+  it('a save that has started writing finishes once alive() turns false, and records nothing', async () => {
     const env = setup();
     let alive = true;
     const sync = createFolderSync({ folder: env.folder, store: env.store, photos: env.photos, alive: () => alive });
     const p = await roomProject(env);
     const write = env.folder.write.bind(env.folder);
-    let n = 0;
     env.folder.write = async (dir, file, data) => {
-      n++;
       await write(dir, file, data);
-      alive = false;
+      alive = false; // Change… or Disconnect after the first file
     };
     await expect(sync.save(p)).rejects.toBeInstanceOf(SyncStopped);
     env.folder.write = write;
-    expect(n).toBe(1);
+    // Every file it names is there: the folder is never left half-written.
+    expect(await names(env, 'Smith')).toEqual(['art - Frame 1.jpg', 'outline.png', 'project.json', 'room.jpg']);
     expect(readSync()[p.id]).toBeUndefined();
     // Later jobs of the old engine don't touch the folder at all.
     await expect(sync.putBack(p.id)).rejects.toBeInstanceOf(SyncStopped);
     await expect(sync.remove(p.id)).rejects.toBeInstanceOf(SyncStopped);
-    expect(await names(env, 'Smith')).toHaveLength(1);
+    expect(await names(env, 'Smith')).toHaveLength(4);
     writeSync({ [p.id]: { dir: 'Smith', updatedAt: 'u', jsonHash: 'h', files: {} } });
     sync.forget(p.id);
     expect(readSync()[p.id]).toBeTruthy();
+  });
+
+  it('a save stopped before its first change writes nothing', async () => {
+    const env = setup();
+    let alive = true;
+    const sync = createFolderSync({ folder: env.folder, store: env.store, photos: env.photos, alive: () => alive });
+    const p = await roomProject(env);
+    const listDirs = env.folder.listDirs.bind(env.folder);
+    env.folder.listDirs = async () => { alive = false; return listDirs(); };
+    await expect(sync.save(p)).rejects.toBeInstanceOf(SyncStopped);
+    env.folder.listDirs = listDirs;
+    expect(await env.folder.listDirs()).toEqual([]);
+    expect(readSync()[p.id]).toBeUndefined();
+  });
+
+  it('review 1: a stop after the replaced photo is retired still writes the new photo and project.json', async () => {
+    const env = setup();
+    let alive = true;
+    const sync = createFolderSync({ folder: env.folder, store: env.store, photos: env.photos, alive: () => alive });
+    const p = await roomProject(env);
+    await sync.save(p);
+    const rec = readSync()[p.id];
+    await tick();
+    p.room!.photo.key = await env.photos.put(new Blob(['new-room'], { type: 'image/jpeg' }));
+    env.store.save(p);
+    const retire = env.folder.retire.bind(env.folder);
+    env.folder.retire = async (dir, file) => {
+      await retire(dir, file);
+      alive = false; // Change… or Disconnect right after the old photo went to Deleted projects
+    };
+    await expect(sync.save(p)).rejects.toBeInstanceOf(SyncStopped);
+    env.folder.retire = retire;
+    expect(await names(env, 'Smith')).toEqual(['art - Frame 1.jpg', 'outline.png', 'project.json', 'room.jpg']);
+    expect(await text(await env.folder.read('Smith', 'room.jpg'))).toBe('new-room');
+    expect((await diskJson(env, 'Smith')).project.updatedAt).toBe(env.store.load(p.id)!.updatedAt);
+    expect(readSync()[p.id]).toEqual(rec); // the stale engine records nothing
+  });
+
+  it('review 5: a browser project whose id is in an unreadable project.json is not written again', async () => {
+    const env = setup();
+    const p = await roomProject(env, 'Smith');
+    // Its folder exists (from another device or an earlier record), but its project.json is broken.
+    await env.folder.write('Smith', 'project.json', JSON.stringify({ project: { id: p.id, name: 'Smith' } }));
+    const r = await env.sync.syncAll();
+    expect(r.ok).toBe(true);
+    expect(r.written).toEqual([]);
+    expect(r.skipped).toMatchObject([{ dir: 'Smith', id: p.id, name: 'Smith', reason: 'read' }]);
+    expect(await env.folder.listDirs()).toEqual(['Smith']);
+  });
+
+  it('review 7: skipped entries say whether reading or writing failed', async () => {
+    const env = setup();
+    const a = await roomProject(env, 'A');
+    await env.folder.write('Broken', 'project.json', '{ not json');
+    env.folder.writeFails = (dir) => dir === 'A';
+    const r = await env.sync.syncAll();
+    env.folder.writeFails = null;
+    expect(r.skipped).toContainEqual({ dir: 'Broken', reason: 'read' });
+    expect(r.skipped).toContainEqual(expect.objectContaining({ id: a.id, name: 'A', reason: 'write' }));
   });
 
   // A3: no conflict when the content already matches.

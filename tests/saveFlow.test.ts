@@ -58,4 +58,33 @@ describe('createSaveFlow', () => {
     expect(env.flow.leave()).toBe(true);
     expect(env.show).not.toHaveBeenCalled();
   });
+
+  it('review 2: failed() is true after a failed save until one works', () => {
+    const env = setup([{ ok: false, reason: 'quota' }, { ok: true }]);
+    expect(env.flow.failed()).toBe(false);
+    env.flow.flush();
+    expect(env.flow.failed()).toBe(true);
+    env.flow.flush();
+    expect(env.flow.failed()).toBe(false);
+  });
+
+  it('review 3: beforeReopen saves pending edits first', () => {
+    const env = setup([{ ok: true }]);
+    env.flow.schedule();
+    expect(env.flow.beforeReopen()).toBe(true);
+    expect(env.persist).toHaveBeenCalledTimes(1);
+    expect(env.flow.pending()).toBe(false);
+  });
+
+  it('review 3: beforeReopen refuses when the pending edits could not be saved', () => {
+    const env = setup([{ ok: false, reason: 'quota' }]);
+    env.flow.schedule();
+    expect(env.flow.beforeReopen()).toBe(false);
+  });
+
+  it('review 3: beforeReopen with nothing pending saves nothing', () => {
+    const env = setup([{ ok: true }]);
+    expect(env.flow.beforeReopen()).toBe(true);
+    expect(env.persist).not.toHaveBeenCalled();
+  });
 });

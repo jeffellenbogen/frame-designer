@@ -4,7 +4,7 @@ import { createFolderControl, type FolderControlDeps } from '../src/ui/folderCon
 import { memoryFolder } from '../src/folder/projectFolder';
 import { planFiles, toFolderJson } from '../src/folder/format';
 import { readSync } from '../src/folder/syncState';
-import { readText } from '../src/folder/syncPlan';
+import { readText, SyncStopped } from '../src/folder/syncPlan';
 import { createStore } from '../src/model/store';
 import { createPhotoStore } from '../src/model/photoStore';
 import { defaultProject } from '../src/model/defaults';
@@ -614,5 +614,56 @@ describe('createFolderControl', () => {
     expect(env.store.load(env.open.id)!.updatedAt).not.toBe(stamp);
     await settle();
     expect(JSON.parse(await disk()).project.wall.width).toBe(199);
+  });
+
+  // ---------- review fixes ----------
+
+  /** Connected, with the app's flush (persist, reporting failure); `fails(p)` makes the browser save of p fail. */
+  async function failedSaveSetup(fails: (p: Project, open: Project) => boolean) {
+    const flush = vi.fn((): boolean => { const r = env.control.persist(env.open); return !r || r.ok; });
+    const env = setup(fakeHandles({ saved: 'Frame Designer', perm: 'granted' }), undefined, { flush });
+    await env.control.start();
+    await settle();
+    const save = env.store.save;
+    env.store.save = (p, o) => (fails(p, env.open) ? { ok: false, reason: 'quota' } : save(p, o));
+    // The owner edits; the app's timer save fails (storage full), so the edits are only in memory.
+    env.open.wall.width = 150;
+    expect(env.control.persist(env.open)).toEqual({ ok: false, reason: 'quota' });
+    // Another device changes the project in the folder.
+    const json = JSON.parse(await readText((await env.folder.read('Open one', 'project.json'))!));
+    json.project.wall.width = 200;
+    await env.folder.write('Open one', 'project.json', JSON.stringify(json));
+    return env;
+  }
+
+  it('review 2: edits whose browser save failed are kept as a copy when the folder version arrives', async () => {
+    const env = await failedSaveSetup((p, open) => p === open);
+    await env.control.refresh();
+    expect(env.store.load(env.open.id)!.wall.width).toBe(200);
+    const copy = env.store.list().find((s) => s.name.startsWith('Open one (conflict copy '));
+    expect(copy).toBeTruthy();
+    expect(env.store.load(copy!.id)!.wall.width).toBe(150);
+  });
+
+  it('review 2: edits whose browser save failed are never replaced by the folder version', async () => {
+    const env = await failedSaveSetup((p) => p.wall.width === 150);
+    await env.control.refresh();
+    expect(env.reopen).not.toHaveBeenCalled();
+    expect(env.open.wall.width).toBe(150);
+    expect(env.notify.mock.calls.at(-1)![0]).toContain("Couldn't keep your changes to “Open one” as a copy");
+  });
+
+  it('review 4: a copy kept during a scan that then failed switches the app to the copy', async () => {
+    const { env, atWrite } = await afterImportSetup();
+    atWrite(() => {
+      env.open.wall.width = 150;
+      env.control.persist(env.open); // a copy, left for the scan's announce to reopen
+      throw new SyncStopped(); // ...but syncAll rejects, so announce never runs
+    });
+    await env.control.refresh();
+    const copy = env.store.list().find((s) => s.name.startsWith('Open one (conflict copy '));
+    expect(copy).toBeTruthy();
+    expect(env.reopen).toHaveBeenCalledTimes(1);
+    expect(env.reopen.mock.calls[0][0].id).toBe(copy!.id);
   });
 });

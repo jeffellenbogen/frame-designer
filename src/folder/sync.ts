@@ -32,6 +32,8 @@ export interface SkippedProject {
   id?: string;
   /** The project name, when known. */
   name?: string;
+  /** What failed: reading its files (or a broken project.json), or writing it to the folder. */
+  reason: 'read' | 'write';
 }
 export interface SyncReport {
   /** False only when the folder itself couldn't be read; then nothing was changed. */
@@ -69,8 +71,8 @@ type Action =
   | { kind: 'drop'; id: string };
 
 /** Drops unset fields so a report entry only carries what is known. */
-const skipEntry = (dir?: string, id?: string | null, name?: string | null): SkippedProject => ({
-  ...(dir ? { dir } : {}), ...(id ? { id } : {}), ...(name != null ? { name } : {}),
+const skipEntry = (dir?: string, id?: string | null, name?: string | null, reason: 'read' | 'write' = 'read'): SkippedProject => ({
+  ...(dir ? { dir } : {}), ...(id ? { id } : {}), ...(name != null ? { name } : {}), reason,
 });
 
 export function createFolderSync(deps: SyncDeps) {
@@ -96,7 +98,7 @@ export function createFolderSync(deps: SyncDeps) {
     live();
     setRecord(id, rec);
   };
-  const doSave = createSaver(folder, photos, record);
+  const doSave = createSaver(raw, photos, record, live);
 
   let chain: Promise<unknown> = Promise.resolve();
   /** Runs folder operations one at a time; a failure doesn't stop the ones queued after it. */
@@ -213,6 +215,8 @@ export function createFolderSync(deps: SyncDeps) {
     const skipped: SkippedProject[] = [];
     /** Folders left alone: never marked missing, never given a record's id. */
     const broken = new Set<string>();
+    /** Ids named by unreadable project.json files: those projects are already in the folder, so never written anew. */
+    const brokenIds = new Set<string>();
     for (const dir of dirs) {
       let text: string | null = null;
       try {
@@ -225,7 +229,9 @@ export function createFolderSync(deps: SyncDeps) {
         scans.push({ dir, infos, text, project, files, jsonHash: await sha256(blob), hasId: jsonId(text) !== null });
       } catch {
         broken.add(dir);
-        skipped.push(skipEntry(dir, text === null ? null : jsonId(text), text === null ? null : jsonName(text)));
+        const id = text === null ? null : jsonId(text);
+        if (id) brokenIds.add(id);
+        skipped.push(skipEntry(dir, id, text === null ? null : jsonName(text)));
       }
     }
 
@@ -269,7 +275,7 @@ export function createFolderSync(deps: SyncDeps) {
       actions.push(store.load(id) ? { kind: 'missing', id, rec } : { kind: 'drop', id });
     }
     for (const s of store.list()) {
-      if (!records[s.id] && !byId.has(s.id) && !deps.skip?.(s.id)) actions.push({ kind: 'write', id: s.id });
+      if (!records[s.id] && !byId.has(s.id) && !brokenIds.has(s.id) && !deps.skip?.(s.id)) actions.push({ kind: 'write', id: s.id });
     }
     return { actions, skipped };
   }
@@ -301,7 +307,7 @@ export function createFolderSync(deps: SyncDeps) {
           if (await doSave(copy)) report.written.push(copy.id);
         } catch (e) {
           if (e instanceof SyncStopped) throw e;
-          report.skipped.push(skipEntry(undefined, copy.id, copy.name)); // kept in the browser; written next time
+          report.skipped.push(skipEntry(undefined, copy.id, copy.name, 'write')); // kept in the browser; written next time
         }
         return;
       }
@@ -319,7 +325,7 @@ export function createFolderSync(deps: SyncDeps) {
     if ('scan' in a) return skipEntry(a.scan.dir, a.id, a.scan.project.name);
     const dir = 'rec' in a ? a.rec?.dir : undefined;
     const name = store.list().find((s) => s.id === a.id)?.name;
-    return skipEntry(dir ?? readSync()[a.id]?.dir, a.id, name);
+    return skipEntry(dir ?? readSync()[a.id]?.dir, a.id, name, a.kind === 'write' ? 'write' : 'read');
   }
 
   async function syncAll(): Promise<SyncReport> {

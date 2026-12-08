@@ -11,9 +11,13 @@ function joined(items: string[]): string {
 /** The notice for projects one sync left alone because their files couldn't be read; null when there are none. */
 export function skippedNotice(skipped: SkippedProject[]): string | null {
   if (skipped.length === 0) return null;
-  const names = skipped.map((s) => (s.name != null ? q(s.name) : `folder ${q(s.dir ?? '')}`));
-  const whose = skipped.length === 1 ? 'its' : 'their';
-  return `Couldn't sync ${joined(names)} — ${whose} files couldn't be read. The rest are up to date.`;
+  const label = (s: SkippedProject) => (s.name != null ? q(s.name) : `folder ${q(s.dir ?? '')}`);
+  const read = skipped.filter((s) => s.reason !== 'write').map(label);
+  const written = skipped.filter((s) => s.reason === 'write').map(label);
+  const lines: string[] = [];
+  if (read.length) lines.push(`Couldn't sync ${joined(read)} — ${read.length === 1 ? 'its' : 'their'} files couldn't be read.`);
+  if (written.length) lines.push(`Couldn't sync ${joined(written)} — ${written.length === 1 ? 'it' : 'they'} couldn't be saved to the folder.`);
+  return `${lines.join(' ')} The rest are up to date.`;
 }
 
 /** The notice for projects one sync added from the folder; null when there are none. */

@@ -26,6 +26,8 @@ export interface SaveFlowDeps {
 /** The app's delayed save of the open project. */
 export function createSaveFlow(deps: SaveFlowDeps) {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** The last save failed: the open project has edits only in memory. */
+  let failed = false;
 
   function cancel(): void {
     clearTimeout(timer);
@@ -37,6 +39,7 @@ export function createSaveFlow(deps: SaveFlowDeps) {
     cancel();
     deps.checkpoint();
     const r = deps.persist(deps.project());
+    failed = !!r && !r.ok;
     if (r?.ok) deps.hide(isSaveError);
     if (!r || r.ok) return true;
     deps.show(r.reason === 'quota' ? QUOTA_MSG : SAVE_FAIL_MSG);
@@ -51,6 +54,18 @@ export function createSaveFlow(deps: SaveFlowDeps) {
     cancel,
     flush,
     pending: (): boolean => timer !== undefined,
+    /** The last save failed, so the open project has edits that aren't in the browser copy. */
+    failed: (): boolean => failed,
+    /**
+     * Before the folder control reopens a project in place of the open one: saves pending edits first
+     * (a failed save is kept as a conflict copy or held by persist). False when the reopen must not
+     * happen: the save failed, or it already switched the app (to a conflict copy).
+     */
+    beforeReopen(): boolean {
+      if (timer === undefined) return true;
+      const was = deps.project();
+      return flush() && deps.project() === was;
+    },
     /**
      * Before another project opens: saves the open one, even with no save pending (an earlier one may
      * have failed). False, with a banner, when it couldn't be saved; then it must stay open.

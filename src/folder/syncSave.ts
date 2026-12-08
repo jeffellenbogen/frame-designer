@@ -17,8 +17,13 @@ export async function hashFile(folder: ProjectFolder, dir: string, info: FileInf
   return { hash: await sha256(blob), blob };
 }
 
-/** The folder save of the sync engine; `record` stores the sync record (and refuses once the engine is stale). */
-export function createSaver(folder: ProjectFolder, photos: PhotoStore, record: (id: string, rec: SyncRecord) => void) {
+/**
+ * The folder save of the sync engine. `live` throws once the engine is stale; `record` stores the sync
+ * record (and refuses once the engine is stale). `folder` is the unguarded folder: a save checks `live`
+ * once, before its first change, and then finishes, so a stop never leaves project.json naming a photo
+ * that was retired but not yet replaced. Only its record is refused.
+ */
+export function createSaver(folder: ProjectFolder, photos: PhotoStore, record: (id: string, rec: SyncRecord) => void, live: () => void) {
   /**
    * Writes the browser copy `p` to its folder. Returns false, writing nothing, when the project is
    * missing, its folder is gone, or anything in it changed on disk since the last sync (the next
@@ -45,7 +50,10 @@ export function createSaver(folder: ProjectFolder, photos: PhotoStore, record: (
         const target = uniqueName(safeName(p.name), new Set(dirs.filter((d) => d !== rec.dir)));
         dir = target.toLowerCase() === rec.dir.toLowerCase() ? rec.dir : target;
       }
-      if (dir !== rec.dir) await folder.renameDir(rec.dir, dir);
+      if (dir !== rec.dir) {
+        live(); // the first change: from here the save runs to the end
+        await folder.renameDir(rec.dir, dir);
+      }
     } else {
       dir = uniqueName(safeName(p.name), new Set(dirs)); // never an existing folder: this call makes it
     }
@@ -88,6 +96,7 @@ export function createSaver(folder: ProjectFolder, photos: PhotoStore, record: (
     const writes = toWrite.filter((w) => !dropped.has(w.name));
 
     // Old or replaced files go to Deleted projects first; write never lands on an existing photo file.
+    live(); // before the first change (no-op when the rename above already checked)
     const retire = new Set<string>();
     for (const w of writes) if (present.has(w.name)) retire.add(w.name);
     for (const n of Object.keys(recFiles)) if (!keptNames.has(n) && present.has(n)) retire.add(n);

@@ -66,8 +66,9 @@ export async function mountApp(root: HTMLElement): Promise<void> {
   });
   const { schedule: scheduleSave, flush: flushSave } = saves;
   const folder = createFolderControl({
-    store, photos, current: () => project, notify: showBanner, flush: () => { if (saves.pending()) flushSave(); },
-    reopen: p => { saves.cancel(); openProject(p, false); }, // flush ran first; edits were kept as a copy
+    store, photos, current: () => project, notify: showBanner,
+    flush: () => (saves.pending() || saves.failed() ? flushSave() : true), // false: edits only in memory
+    reopen: p => { if (saves.beforeReopen()) openProject(p, false); }, // pending edits saved (or kept as a copy) first
   });
 
   // ---------- layout ----------

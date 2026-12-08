@@ -7,7 +7,8 @@ import { createFolderSync, type SyncReport } from '../folder/sync';
 import { clearSync, readSync, setRecord } from '../folder/syncState';
 import { conflictName } from '../folder/syncPlan';
 import { button, el } from './fields';
-import { importedNotice, q, readIds, skippedNotice, writeIds } from './folderNotices';
+import { q, readIds, writeIds } from './folderNotices';
+import { createAnnouncer } from './folderAnnounce';
 
 type Store = ReturnType<typeof createStore>;
 type Sync = ReturnType<typeof createFolderSync>;
@@ -25,8 +26,11 @@ export interface FolderControlDeps {
   handles?: typeof handleModule;
   /** Wraps a picked handle; tests pass a memory folder. */
   folderFor?: (h: FileSystemDirectoryHandle) => ProjectFolder;
-  /** Writes the open project's pending edits to the browser copy before a scan reads it. */
-  flush?: () => void;
+  /**
+   * Writes the open project's pending edits (or edits whose last save failed) to the browser copy before
+   * a scan reads it. False when that browser save failed: the edits are only in memory.
+   */
+  flush?: () => boolean | void;
 }
 
 /** The project's content apart from its save stamp. */
@@ -65,26 +69,11 @@ export function createFolderControl(deps: FolderControlDeps) {
   const pending = new Set<string>();
   /** Per project, the edit key last saved, adopted, or seen at the start of a scan. */
   const known = new Map<string, string>();
-  /** Notices raised while a sync runs; shown together when it ends. */
-  const notes: string[] = [];
-  /**
-   * The running scan: its connection, and the conflict copies keepAsCopy made meanwhile (by the project
-   * they were kept for). Its announce reopens what it changed; null when no scan runs.
-   */
-  let scan: { g: number; copies: Map<string, Project> } | null = null;
-  /** The project whose edits couldn't be kept as a conflict copy: don't replace them with the folder version. */
-  let held: string | null = null;
-
-  /** True when the open project is the held one; a different open project clears the hold. */
-  function isHeld(open: Project): boolean {
-    if (held !== null && held !== open.id) held = null;
-    return held !== null;
-  }
-
-  function note(text: string): void {
-    if (scan) notes.push(text);
-    else deps.notify(text);
-  }
+  /** The app's flush; false when the browser save failed (a throw counts as failed). */
+  const flush = (): boolean => {
+    try { return deps.flush?.() !== false; } catch { return false; }
+  };
+  const news = createAnnouncer({ store, current: deps.current, reopen: deps.reopen, notify: deps.notify, flush });
 
   const status = el('span', 'folder-status');
   const label = el('span', 'folder-status-text');
@@ -138,63 +127,24 @@ export function createFolderControl(deps: FolderControlDeps) {
     ready = false;
   }
 
-  /** Tells the owner once about imports and conflicts; reopens the open project if the folder changed it. */
-  function announce(r: SyncReport, before: Map<string, string>, copied: Map<string, Project>): void {
-    const name = (id: string) => store.list().find((s) => s.id === id)?.name ?? '';
-    const lines: string[] = [];
-    const added = importedNotice(r.imported.map(name));
-    if (added) lines.push(added);
-    for (const id of r.conflicts) {
-      const was = before.get(id) ?? name(id);
-      const made = r.conflictCopies.find((c) => c.of === id);
-      const copy = (made && store.list().find((s) => s.id === made.copy)?.name) || conflictName(was, new Date());
-      lines.push(`Kept both versions of ${q(was)}: your changes are in ${q(copy)}.`);
-    }
-    const skipped = skippedNotice(r.skipped);
-    if (skipped) lines.push(skipped);
-    const open = deps.current();
-    const changed = [...r.imported, ...r.updated, ...r.conflicts].includes(open.id);
-    // A pending save runs persist's stamp check now, keeping edits made during the scan as a conflict copy.
-    if (changed) try { deps.flush?.(); } catch { /* the browser save reports its own errors */ }
-    const hold = isHeld(open);
-    if (changed && hold) {
-      lines.push(`Couldn't keep your changes to ${q(open.name)} as a copy, so the folder's newer version wasn't opened. Export the project to keep your changes.`);
-    }
-    lines.unshift(...notes.splice(0));
-    if (lines.length) deps.notify(lines.join(' '));
-    // Reopen when the scan changed the open project, or a copy of its edits was made during the scan.
-    const p = (changed || copied.has(open.id)) && !hold ? store.load(open.id) : null;
-    if (p) deps.reopen(p);
-  }
-
-  /** A scan of an old connection ended without announce: switch to a copy made of the open project's edits. */
-  function openStaleCopy(copied: Map<string, Project>): void {
-    const c = copied.get(deps.current().id);
-    if (c) deps.reopen(c);
-  }
-
   async function runSync(): Promise<SyncReport | null> {
     const s = sync;
     const g = gen;
     if (!s || !connected) return null;
-    try { deps.flush?.(); } catch { /* the browser save reports its own errors */ }
+    // Edits whose browser save failed are not "known": a later stamp check keeps them as a copy or holds them.
     const cur = deps.current();
-    known.set(cur.id, editKey(cur));
+    if (flush()) known.set(cur.id, editKey(cur));
     const before = new Map(store.list().map((x) => [x.id, x.name]));
-    const mine = { g, copies: new Map<string, Project>() };
-    scan = mine;
+    const mine = news.begin(g);
     let report: SyncReport | null = null;
     try {
       report = await track(() => s.syncAll()).catch(() => null);
-      if (g !== gen) { openStaleCopy(mine.copies); return report; }
+      if (g !== gen || !report) { news.openStaleCopy(mine); }
+      if (g !== gen) return report;
       broken = !report?.ok;
-      if (report) announce(report, before, mine.copies);
+      if (report) news.announce(report, before, mine);
     } finally {
-      // A newer connection's scan may have started meanwhile; it owns the notes now.
-      if (scan === mine) {
-        scan = null;
-        if (notes.length) deps.notify(notes.splice(0).join(' '));
-      }
+      news.end(mine);
     }
     render();
     return report;
@@ -312,7 +262,7 @@ export function createFolderControl(deps: FolderControlDeps) {
     ready = false;
     broken = false;
     offer = false;
-    held = null;
+    news.clear();
     pending.clear();
     clearSync();
     writeIds(SKIP_KEY, new Set());
@@ -336,15 +286,14 @@ export function createFolderControl(deps: FolderControlDeps) {
     if (known.get(p.id) === editKey(p)) return null;
     const copy: Project = { ...structuredClone(p), id: crypto.randomUUID(), name: conflictName(p.name, new Date()) };
     const r = store.save(copy);
-    if (!r.ok) { held = p.id; return r; }
-    if (held === p.id) held = null;
+    if (!r.ok) { news.hold(p.id); return r; }
+    news.release(p.id);
     known.set(p.id, editKey(p));
     saved(copy);
-    note(`Kept both versions of ${q(p.name)}: your changes are in ${q(copy.name)}.`);
+    news.note(`Kept both versions of ${q(p.name)}: your changes are in ${q(copy.name)}.`);
     // The running scan's announce reopens the project; otherwise nothing will, so open the copy now or
     // every later edit to `p` (still on the old stamp) would make another copy.
-    if (scan?.g === gen) scan.copies.set(p.id, copy);
-    else deps.reopen(copy);
+    news.copied(p, copy, gen);
     return r;
   }
 
