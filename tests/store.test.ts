@@ -33,6 +33,24 @@ describe('store', () => {
     expect(loaded.updatedAt).toBe(list[0].updatedAt);
   });
 
+  it('B8: save with keepStamp writes the project but keeps its stamp and list position', async () => {
+    const s = createStore(memStorage());
+    const a = defaultProject('wall'); a.name = 'A';
+    const b = defaultProject('wall'); b.name = 'B';
+    s.save(a);
+    await new Promise((r) => setTimeout(r, 5));
+    s.save(b);
+    const stamp = s.load(a.id)!.updatedAt;
+    const loaded = s.load(a.id)!;
+    loaded.selectedFrameId = null;
+    await new Promise((r) => setTimeout(r, 5));
+    expect(s.save(loaded, { keepStamp: true })).toEqual({ ok: true });
+    expect(loaded.updatedAt).toBe(stamp);
+    expect(s.load(a.id)!.selectedFrameId).toBeNull();
+    expect(s.load(a.id)!.updatedAt).toBe(stamp);
+    expect(s.list().map((x) => [x.name, x.updatedAt])).toEqual([['B', s.load(b.id)!.updatedAt], ['A', stamp]]);
+  });
+
   it('lists newest first', () => {
     const s = createStore(memStorage());
     const a = defaultProject('wall'); a.name = 'A';

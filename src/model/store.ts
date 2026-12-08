@@ -37,13 +37,20 @@ export function createStore(storage: Storage) {
     }
   }
 
-  function save(p: Project): SaveResult {
-    p.updatedAt = new Date().toISOString();
+  /**
+   * Writes the project, stamping updatedAt. With keepStamp (a change that isn't an edit, like the
+   * selected frame) the stamp and the project's place in the list stay as they were.
+   */
+  function save(p: Project, opts: { keepStamp?: boolean } = {}): SaveResult {
+    const keep = !!opts.keepStamp && !!p.updatedAt;
+    if (!keep) p.updatedAt = new Date().toISOString();
     try {
       // Project first: a failed write leaves the old copy and index intact.
       storage.setItem(projectKey(p.id), JSON.stringify(p));
       const summary: ProjectSummary = { id: p.id, name: p.name, mode: p.mode, updatedAt: p.updatedAt };
-      const index = [summary, ...readIndex().filter((s) => s.id !== p.id)];
+      const old = readIndex();
+      const at = keep ? old.findIndex((s) => s.id === p.id) : -1;
+      const index = at >= 0 ? old.map((s, i) => (i === at ? summary : s)) : [summary, ...old.filter((s) => s.id !== p.id)];
       storage.setItem(INDEX_KEY, JSON.stringify(index));
       claimPhotos(...projectPhotoKeys(p));
       return { ok: true };

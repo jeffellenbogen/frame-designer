@@ -144,3 +144,22 @@ describe('texture cache and disposal', () => {
   });
 });
 
+
+describe('missing artwork', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const artMaterial = (g: THREE.Group) => (g.getObjectByName('art') as THREE.Mesh).material as THREE.MeshStandardMaterial;
+
+  it('B10: a frame whose art blob is missing shows the no-image placeholder, not a black texture', async () => {
+    setArtSource(async () => null);
+    const placeholder = artMaterial(build()).color.getHexString();
+    const g = build(f => { f.art.imageKey = 'b10-missing'; });
+    await tick();
+    expect(artMaterial(g).map).toBeNull();
+    expect(artMaterial(g).color.getHexString()).toBe(placeholder);
+    // A rebuild after that is the placeholder too.
+    const again = build(f => { f.art.imageKey = 'b10-missing'; });
+    await tick();
+    expect(artMaterial(again).map).toBeNull();
+    expect(artMaterial(again).color.getHexString()).toBe(placeholder);
+  });
+});

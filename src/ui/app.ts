@@ -17,14 +17,12 @@ import { openShopSheetView } from './shopSheet';
 import { createUndoController } from './undo';
 import { renderDerived, renderWarnings } from './derivedPanel';
 import { createFolderControl } from './folderControl';
+import { createSaveFlow } from './saveFlow';
 import {
   NEW_NAME, downloadFile, initialProject, isUsableProject, migrateStoredProjects, newProject, openProjectsDialog,
   rememberLast, safeFilename,
 } from './projectList';
 
-const SAVE_MS = 500;
-const QUOTA_MSG = "Couldn't save to this browser (storage full). Export the project to keep a copy.";
-const SAVE_FAIL_MSG = "Couldn't save to this browser. Export the project to keep a copy.";
 const WALL_COLORS = [
   { label: 'Warm white', value: '#ece8e1' },
   { label: 'Gallery white', value: '#f4f3ef' },
@@ -62,10 +60,14 @@ export async function mountApp(root: HTMLElement): Promise<void> {
   let project = initialProject(store);
   let dims = new Map<string, FrameDims>();
   let form: FrameForm | null = null;
-  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  const saves = createSaveFlow({
+    project: () => project, persist: p => folder.persist(p), checkpoint: () => undo.checkpoint(), show: showBanner,
+    hide: match => { if (match(bannerText.textContent ?? '')) banner.hidden = true; },
+  });
+  const { schedule: scheduleSave, flush: flushSave } = saves;
   const folder = createFolderControl({
-    store, photos, current: () => project, notify: showBanner, flush: () => { if (saveTimer !== undefined) flushSave(); },
-    reopen: p => { clearTimeout(saveTimer); saveTimer = undefined; openProject(p); }, // flush ran first; edits were kept as a copy
+    store, photos, current: () => project, notify: showBanner, flush: () => { if (saves.pending()) flushSave(); },
+    reopen: p => { saves.cancel(); openProject(p, false); }, // flush ran first; edits were kept as a copy
   });
 
   // ---------- layout ----------
@@ -109,15 +111,14 @@ export async function mountApp(root: HTMLElement): Promise<void> {
       store,
       current: () => project,
       open: p => openProject(p),
-      create: mode => { const p = newProject(mode); openProject(p); flushSave(); },
+      create: mode => { if (!openProject(newProject(mode))) return false; flushSave(); return true; },
       flush: flushSave,
       photos,
       folder,
       currentDeleted: () => {
-        clearTimeout(saveTimer);
-        saveTimer = undefined;
+        saves.cancel(); // its pending edits go with it
         const next = store.list().map(s => store.load(s.id)).find((p): p is Project => !!p && isUsableProject(p));
-        openProject(next ?? newProject('wall'));
+        openProject(next ?? newProject('wall'), false);
         flushSave();
       },
     })),
@@ -252,40 +253,30 @@ export async function mountApp(root: HTMLElement): Promise<void> {
     scheduleSave();
   }
 
-  function scheduleSave(): void {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(flushSave, SAVE_MS);
-  }
-
-  function flushSave(): void {
-    clearTimeout(saveTimer);
-    saveTimer = undefined;
-    undo.checkpoint();
-    const r = folder.persist(project); // browser copy, then folder; null when nothing changed
-    if (r?.ok && (bannerText.textContent === QUOTA_MSG || bannerText.textContent === SAVE_FAIL_MSG)) banner.hidden = true;
-    if (!r || r.ok) return;
-    showBanner(r.reason === 'quota' ? QUOTA_MSG : SAVE_FAIL_MSG);
-  }
-
   function showBanner(text: string): void {
     bannerText.textContent = text;
     banner.hidden = false;
   }
 
-  /** Switch projects; a damaged project is refused and the current one stays open. */
-  function openProject(p: Project): void {
-    if (saveTimer !== undefined) flushSave();
+  /**
+   * Switch projects, saving the open one first (unless `save` is false: its edits were kept or dropped).
+   * False, with the current one still open, when that save fails or `p` is damaged.
+   */
+  function openProject(p: Project, save = true): boolean {
+    if (save && !saves.leave()) return false; // never drop edits that couldn't be saved
     const prev = project;
-    if (!isUsableProject(p)) { showBanner("Couldn't open that project; its saved data is damaged."); return; }
+    if (!isUsableProject(p)) { showBanner("Couldn't open that project; its saved data is damaged."); return false; }
     try {
       project = p;
       rebuild();
       rememberLast(p.id);
       undo.reset();
+      return true;
     } catch {
       project = prev;
       rebuild();
       showBanner("Couldn't open that project; its saved data is damaged.");
+      return false;
     }
   }
 
@@ -381,7 +372,7 @@ export async function mountApp(root: HTMLElement): Promise<void> {
     scheduleSave();
   }
 
-  window.addEventListener('pagehide', () => { if (saveTimer !== undefined) flushSave(); });
+  window.addEventListener('pagehide', () => { if (saves.pending()) flushSave(); });
   rememberLast(project.id);
   try {
     rebuild();

@@ -103,6 +103,8 @@ function buildMat(spec: FrameSpec, dims: FrameDims, zFront: number, pw: number, 
 const textureCache = new Map<string, THREE.Texture>();
 const urlCache = new Map<string, Promise<string | null>>();
 let artSource: (key: string) => Promise<Blob | null> = async () => null;
+/** Photo keys with no stored blob; their art shows the placeholder. */
+const missingArt = new Set<string>();
 
 /** Where artwork blobs come from (the photo store). Set once at app start. */
 export function setArtSource(get: (key: string) => Promise<Blob | null>): void {
@@ -115,6 +117,7 @@ export function artImageUrl(key: string): Promise<string | null> {
   if (!p) {
     p = artSource(key).then(b => (b ? URL.createObjectURL(b) : null), () => null);
     urlCache.set(key, p);
+    void p.then(url => { if (!url) missingArt.add(key); });
   }
   return p;
 }
@@ -158,9 +161,17 @@ function buildArt(spec: FrameSpec, pw: number, ph: number, zCenter: number): THR
   const material = new THREE.MeshStandardMaterial({
     color: PLACEHOLDER_ART, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
   });
-  if (spec.art.imageKey) {
-    material.map = getArtTexture(spec.art.imageKey);
+  const key = spec.art.imageKey;
+  if (key && !missingArt.has(key)) {
+    material.map = getArtTexture(key);
     material.color.set('#ffffff');
+    // No blob for this key (a photo that never arrived): the no-image placeholder, not an empty (black) texture.
+    void artImageUrl(key).then(url => {
+      if (url) return;
+      material.map = null;
+      material.color.set(PLACEHOLDER_ART);
+      material.needsUpdate = true;
+    });
   }
   const m = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(w, 0), Math.max(h, 0)), material);
   m.name = 'art';
