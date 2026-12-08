@@ -128,7 +128,7 @@ export function mountApp(root: HTMLElement): void {
     restore: p => { project = p; rebuild(); flushSave(); },
   });
   actions.prepend(undo.el);
-  const changed = () => { recompute(); refresh(); flushSave(); };
+  const changed = () => { recompute('all'); refresh(); flushSave(); };
   const foreground = createForegroundController({
     project: () => project, photos, store, viewport, changed, photo: (key) => room.photo(key), error: showBanner,
   });
@@ -165,7 +165,7 @@ export function mountApp(root: HTMLElement): void {
     if (!f) return;
     const wallChanged = !!p.wall && p.wall !== (f.placement.wall === 'left' ? 'left' : 'right');
     f.placement = { ...f.placement, x: p.x, y: p.y, ...(p.wall ? { wall: p.wall } : {}) };
-    commit();
+    commit(f.id);
     if (wallChanged) rebuildLeft(); // so the Wall select reads the new wall
   };
 
@@ -178,10 +178,15 @@ export function mountApp(root: HTMLElement): void {
     if (!project.frames.some(f => f.id === project.selectedFrameId)) project.selectedFrameId = project.frames[0]?.id ?? null;
   }
 
-  /** computeFrame for every frame, then keep stored placements on the wall. */
-  function recompute(): void {
+  /**
+   * computeFrame for every frame, then keep the edited frames' stored placements on their wall:
+   * one frame (by id), every frame ('all', the wall changed), or none (opening a project or switching
+   * modes, so a room placement isn't rewritten to fit the plain wall; the views clamp for display).
+   */
+  function recompute(clamp: string | 'all' | 'none' = 'none'): void {
     dims = new Map(project.frames.map(f => [f.id, computeFrame(f)]));
     for (const f of project.frames) {
+      if (clamp !== 'all' && clamp !== f.id) continue;
       const d = dims.get(f.id);
       if (d) f.placement = { ...f.placement, ...clampPlacement(f.placement, d.outer, wallSizeFor(project, f)) };
     }
@@ -228,8 +233,9 @@ export function mountApp(root: HTMLElement): void {
     openShopSheetView({ project, frame, onChange: scheduleSave });
   }
 
-  function commit(): void {
-    recompute();
+  /** An edit settled: clamp `clamp` (default: the selected frame), redraw, save. */
+  function commit(clamp: string | 'all' = project.selectedFrameId ?? 'none'): void {
+    recompute(clamp);
     refresh();
     scheduleSave();
   }
@@ -331,8 +337,8 @@ export function mountApp(root: HTMLElement): void {
     const w = project.wall;
     const row = el('div', 'field-row');
     row.append(
-      inchField('Width', w.width, n => { w.width = n; commit(); }, { commit: 'change', positive: true }),
-      inchField('Height', w.height, n => { w.height = n; commit(); }, { commit: 'change', positive: true }),
+      inchField('Width', w.width, n => { w.width = n; commit('all'); }, { commit: 'change', positive: true }),
+      inchField('Height', w.height, n => { w.height = n; commit('all'); }, { commit: 'change', positive: true }),
     );
     return section('Wall', row, swatchField('Color', WALL_COLORS, w.color, v => { w.color = v; commit(); }));
   }
@@ -343,7 +349,7 @@ export function mountApp(root: HTMLElement): void {
     const f = selected();
     const d = f ? dims.get(f.id) : undefined;
     if (f && d) {
-      form = renderFrameForm(project, f, d, commit);
+      form = renderFrameForm(project, f, d, () => commit());
       left.append(form.el);
     } else {
       left.append(el('p', 'empty empty-panel', 'No frames yet. Add one to start designing.'));

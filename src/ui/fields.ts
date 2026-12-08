@@ -241,3 +241,23 @@ export function section(title: string, ...children: Node[]): HTMLDetailsElement 
   d.append(el('summary', 'section-title', title), body);
   return d;
 }
+
+let held = 0;
+/**
+ * Opens a full-window overlay: appends it to the page and makes everything else inert (no focus,
+ * clicks or keys reach the app behind it). Returns the close function, which removes it again.
+ */
+export function openOverlay(overlay: HTMLElement): () => void {
+  const others = [...document.body.children].filter((c): c is HTMLElement => c instanceof HTMLElement && c !== overlay);
+  held++;
+  others.forEach(c => { c.inert = true; });
+  document.body.append(overlay);
+  let open = true;
+  return () => {
+    if (!open) return;
+    open = false;
+    overlay.remove();
+    held--;
+    if (held === 0) document.querySelectorAll<HTMLElement>('body > *').forEach(c => { c.inert = false; });
+  };
+}

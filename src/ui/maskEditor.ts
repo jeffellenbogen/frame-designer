@@ -1,6 +1,6 @@
 import type { Pt } from '../model/types';
 import { stampBrush, type MaskImage } from '../calc/mask';
-import { button, el } from './fields';
+import { button, el, openOverlay } from './fields';
 import { fitRect, toPhoto, type Fit } from './calibratorDraw';
 
 export interface MaskEditorOptions {
@@ -315,11 +315,11 @@ export function openMaskEditor(opts: MaskEditorOptions): { close(): void } {
     observer?.disconnect();
     window.removeEventListener('resize', layout);
     document.removeEventListener('keydown', onKey);
-    overlay.remove();
+    release();
     if (opener?.isConnected) opener.focus();
   }
 
-  document.body.append(overlay);
+  const release = openOverlay(overlay);
   document.addEventListener('keydown', onKey);
   window.addEventListener('resize', layout);
   observer?.observe(stage);

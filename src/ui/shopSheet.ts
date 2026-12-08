@@ -4,7 +4,7 @@ import { computeCutList, type CutList } from '../calc/cutList';
 import { planLumber, type LumberPlan } from '../calc/lumber';
 import { formatInches, formatSize } from '../units';
 import { APP_VERSION } from '../version';
-import { button, el } from './fields';
+import { button, el, openOverlay } from './fields';
 import { renderLumberForm } from './lumberForm';
 
 const f = (x: number) => formatInches(x, { decimal: true });
@@ -306,7 +306,7 @@ export function openShopSheetView(deps: ShopSheetDeps): () => void {
   const close = () => {
     if (current?.close !== close) return;
     current = null;
-    overlay.remove();
+    release();
     document.removeEventListener('keydown', onKey);
     if (opener?.isConnected) opener.focus();
   };
@@ -330,7 +330,7 @@ export function openShopSheetView(deps: ShopSheetDeps): () => void {
   const page = el('div', 'sheet-page');
   page.append(sheet);
   overlay.append(bar, page);
-  document.body.append(overlay);
+  const release = openOverlay(overlay);
   document.addEventListener('keydown', onKey);
   current = { overlay, close };
   closeBtn.focus();
