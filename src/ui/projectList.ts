@@ -289,7 +289,8 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
       el('span', 'folder-row-name', f.folderName() ?? ''),
       // reconnect() asks for permission before it awaits anything: the prompt needs this click.
       ...(off ? [el('span', 'folder-row-hint', 'Not connected'), button('Reconnect', () => after(f.reconnect()), 'btn btn-small btn-primary')] : []),
-      button('Change…', () => after(f.choose()), 'btn btn-small'),
+      ...(f.state() === 'lost' ? [el('span', 'folder-row-hint', 'Moved or renamed?'), button('Find folder…', () => after(f.choose()), 'btn btn-small btn-primary')] : []),
+      ...(f.state() === 'lost' ? [] : [button('Change…', () => after(f.choose()), 'btn btn-small')]),
       button('Disconnect', () => after(f.disconnect()), 'btn btn-small btn-quiet'),
     );
   };

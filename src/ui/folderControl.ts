@@ -13,7 +13,7 @@ import { createAnnouncer } from './folderAnnounce';
 type Store = ReturnType<typeof createStore>;
 type Sync = ReturnType<typeof createFolderSync>;
 
-export type FolderState = 'unsupported' | 'none' | 'disconnected' | 'saving' | 'saved' | 'error';
+export type FolderState = 'unsupported' | 'none' | 'disconnected' | 'lost' | 'saving' | 'saved' | 'error';
 export type FolderControl = ReturnType<typeof createFolderControl>;
 
 export interface FolderControlDeps {
@@ -57,6 +57,8 @@ export function createFolderControl(deps: FolderControlDeps) {
   let sync: Sync | null = null;
   /** Permission granted and the engine made. */
   let connected = false;
+  /** The saved folder isn't where its handle points (moved or renamed): only picking it again helps. */
+  let lost = false;
   /** The first syncAll after connecting finished; until then saves are only remembered. */
   let ready = false;
   /** A folder scan or write failed since the last good sync. */
@@ -78,10 +80,12 @@ export function createFolderControl(deps: FolderControlDeps) {
   const status = el('span', 'folder-status');
   const label = el('span', 'folder-status-text');
   const again = button('Reconnect', () => { void reconnect(); }, 'btn btn-small');
+  const find = button('Find folder…', () => { void choose(); }, 'btn btn-small');
 
   function state(): FolderState {
     if (!supported) return 'unsupported';
     if (!handle) return 'none';
+    if (lost) return 'lost';
     if (!connected) return 'disconnected';
     if (broken) return 'error';
     return busy > 0 || !ready ? 'saving' : 'saved';
@@ -93,6 +97,7 @@ export function createFolderControl(deps: FolderControlDeps) {
     status.hidden = s === 'unsupported' || s === 'none';
     status.title = status.hidden ? '' : handle?.name ?? '';
     if (status.hidden) { status.replaceChildren(); return; }
+    if (s === 'lost') { label.textContent = 'Folder not found'; status.replaceChildren(label, find); return; }
     const off = s === 'disconnected' || s === 'error';
     label.textContent = off ? 'Folder not connected' : s === 'saving' ? 'Saving…' : 'Saved to folder';
     status.replaceChildren(label, ...(off ? [again] : []));
@@ -123,8 +128,25 @@ export function createFolderControl(deps: FolderControlDeps) {
     });
     handle = hd;
     connected = true;
+    lost = false;
     broken = false;
     ready = false;
+  }
+
+  const isNotFound = (e: unknown): boolean => (e as { name?: string } | null)?.name === 'NotFoundError';
+
+  /** The folder can't be found where it was: say so and wait for Find folder…. */
+  function markLost(hd: FileSystemDirectoryHandle): void {
+    lost = true;
+    connected = false;
+    sync = null;
+    render();
+    deps.notify(`Couldn't find the folder ${q(hd.name)}. If you moved or renamed it, use Find folder… to choose it in its new place.`);
+  }
+
+  /** Whether the folder is still where the handle points; a failed check counts as there. */
+  async function there(hd: FileSystemDirectoryHandle): Promise<boolean> {
+    try { return await h.reachable(hd); } catch { return true; }
   }
 
   async function runSync(): Promise<SyncReport | null> {
@@ -213,6 +235,9 @@ export function createFolderControl(deps: FolderControlDeps) {
     try { perm = await h.permission(hd, false); } catch { /* treated as needing a click */ }
     if (g !== gen) return;
     if (perm !== 'granted') { render(); return; }
+    const ok = await there(hd);
+    if (g !== gen) return;
+    if (!ok) { markLost(hd); return; }
     connectTo(hd, g);
     await firstSync(g);
   }
@@ -247,8 +272,12 @@ export function createFolderControl(deps: FolderControlDeps) {
     if (!hd) return;
     const g = ++gen;
     let perm: 'granted' | 'denied' | 'prompt' = 'denied';
-    try { perm = await h.permission(hd, true); } catch { /* stays disconnected */ }
+    let missing = false;
+    try { perm = await h.permission(hd, true); } catch (e) { missing = isNotFound(e); }
     if (g !== gen) return;
+    if (!missing && perm === 'granted') missing = !(await there(hd));
+    if (g !== gen) return;
+    if (missing) { markLost(hd); return; }
     if (perm !== 'granted') { connected = false; render(); return; }
     connectTo(hd, g);
     await firstSync(g);
@@ -257,6 +286,7 @@ export function createFolderControl(deps: FolderControlDeps) {
   async function disconnect(): Promise<void> {
     gen++;
     handle = null;
+    lost = false;
     sync = null;
     connected = false;
     ready = false;

@@ -14,7 +14,7 @@ import type * as Handles from '../src/folder/handle';
 type Perm = 'granted' | 'denied' | 'prompt';
 
 /** A stand-in for the handle module: a saved handle, a picker and permission answers set by the test. */
-function fakeHandles(opts: { supported?: boolean; saved?: string | null; perm?: Perm; ask?: Perm; pick?: string | null } = {}) {
+function fakeHandles(opts: { supported?: boolean; saved?: string | null; perm?: Perm; ask?: Perm; pick?: string | null; gone?: boolean } = {}) {
   const handle = (name: string) => ({ name, kind: 'directory' }) as unknown as FileSystemDirectoryHandle;
   let saved: FileSystemDirectoryHandle | null = opts.saved ? handle(opts.saved) : null;
   const h = {
@@ -23,6 +23,7 @@ function fakeHandles(opts: { supported?: boolean; saved?: string | null; perm?: 
     savedHandle: vi.fn(async () => saved),
     saveHandle: vi.fn(async (x: FileSystemDirectoryHandle | null) => { saved = x; }),
     permission: vi.fn(async (_h: FileSystemDirectoryHandle, ask: boolean): Promise<Perm> => (ask ? opts.ask ?? 'granted' : opts.perm ?? 'granted')),
+    reachable: vi.fn(async (_h: FileSystemDirectoryHandle) => !opts.gone),
   };
   return h as typeof h & typeof Handles;
 }
@@ -499,6 +500,56 @@ describe('createFolderControl', () => {
       expect(await newFolder.listDirs()).toEqual([]);
     });
   }
+
+  describe('a moved or renamed folder', () => {
+    const buttons = (env: ReturnType<typeof setup>) => [...env.control.status.querySelectorAll('button')].map((b) => b.textContent);
+
+    it('Reconnect says the folder is missing and offers Find folder…', async () => {
+      const handles = fakeHandles({ saved: 'Frame Designer', perm: 'prompt', ask: 'granted', gone: true });
+      const env = setup(handles);
+      await env.control.start();
+      await env.control.reconnect();
+      expect(env.control.state()).toBe('lost');
+      expect(env.control.status.textContent).toContain('Folder not found');
+      expect(buttons(env)).toEqual(['Find folder…']);
+      expect(env.notify).toHaveBeenCalledWith(expect.stringMatching(/moved or renamed/));
+      expect(await env.folder.listDirs()).toEqual([]);
+    });
+
+    it('a permission request that throws NotFoundError also counts as missing', async () => {
+      const handles = fakeHandles({ saved: 'Frame Designer', perm: 'prompt' });
+      handles.permission.mockImplementation(async (_h, ask) => {
+        if (ask) throw new DOMException('gone', 'NotFoundError');
+        return 'prompt';
+      });
+      const env = setup(handles);
+      await env.control.start();
+      await env.control.reconnect();
+      expect(env.control.state()).toBe('lost');
+    });
+
+    it('start finds a granted but missing folder lost, without syncing', async () => {
+      const handles = fakeHandles({ saved: 'Frame Designer', gone: true });
+      const env = setup(handles);
+      await env.control.start();
+      expect(env.control.state()).toBe('lost');
+      expect(await env.folder.listDirs()).toEqual([]);
+    });
+
+    it('Find folder… picks the folder in its new place and keeps its projects', async () => {
+      const handles = fakeHandles({ saved: 'Frame Designer', gone: true, pick: 'Frame Designer' });
+      const env = setup(handles);
+      await diskProject(env.folder, 'Butcher Landscapes');
+      await env.control.start();
+      handles.reachable.mockResolvedValue(true);
+      vi.spyOn(window, 'confirm').mockReturnValue(false);
+      [...env.control.status.querySelectorAll('button')].find((b) => b.textContent === 'Find folder…')!.click();
+      await settle();
+      expect(handles.pickFolder).toHaveBeenCalled();
+      expect(env.control.state()).toBe('saved');
+      expect(env.store.list().map((x) => x.name)).toContain('Butcher Landscapes');
+    });
+  });
 
   it('B3: reconnect asks for permission before awaiting anything (it needs the click)', async () => {
     const handles = fakeHandles({ saved: 'Frame Designer', perm: 'prompt', ask: 'granted' });

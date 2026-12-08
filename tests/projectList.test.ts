@@ -289,6 +289,17 @@ describe('openProjectsDialog follow-ups', () => {
     });
   }
 
+  it('a moved folder shows Find folder… in place of Reconnect and Change…', () => {
+    const env = openDialog({ state: 'lost' });
+    const row = env.dialog.querySelector('.folder-row')!;
+    expect(row.textContent).toContain('Moved or renamed?');
+    expect(env.btn(row, 'Reconnect')).toBeUndefined();
+    expect(env.btn(row, 'Change…')).toBeUndefined();
+    env.btn(row, 'Find folder…')!.click();
+    // The picker needs the click's user gesture too.
+    expect(env.folder.choose).toHaveBeenCalledTimes(1);
+  });
+
   it('B3: a connected folder shows no Reconnect', () => {
     const env = openDialog({ state: 'saved' });
     const row = env.dialog.querySelector('.folder-row')!;

@@ -63,3 +63,17 @@ export async function permission(h: FileSystemDirectoryHandle, ask: boolean): Pr
   const opts = { mode: 'readwrite' } as const;
   return ask ? p.requestPermission(opts) : p.queryPermission(opts);
 }
+
+/**
+ * False when the folder is gone from where the handle points (moved, renamed or deleted in Finder).
+ * Any other failure counts as reachable: the sync reports it.
+ */
+export async function reachable(h: FileSystemDirectoryHandle): Promise<boolean> {
+  try {
+    const it = (h as unknown as { keys(): AsyncIterator<string> }).keys();
+    await it.next();
+    return true;
+  } catch (e) {
+    return (e as { name?: string } | null)?.name !== 'NotFoundError';
+  }
+}
