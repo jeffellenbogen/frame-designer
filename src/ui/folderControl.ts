@@ -382,6 +382,11 @@ export function createFolderControl(deps: FolderControlDeps) {
     missing(id: string): boolean {
       return connected && !!readSync()[id]?.missing;
     },
+    /** The project has a copy in the folder: a folder is set, it has a sync record, and it isn't missing. */
+    inFolder(id: string): boolean {
+      const rec = readSync()[id];
+      return !!handle && !!rec && !rec.missing;
+    },
     async putBack(id: string): Promise<void> {
       const s = sync;
       const g = gen;

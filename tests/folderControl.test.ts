@@ -155,6 +155,24 @@ describe('createFolderControl', () => {
     expect(readSync()[other.id]).toBeUndefined();
   });
 
+  it('inFolder is true only for a project with a folder copy that is not missing', async () => {
+    const env = setup(fakeHandles({ pick: 'Frame Designer' }));
+    const declined = saveProject(env.store, 'Smith dining room');
+    expect(env.control.inFolder(env.open.id)).toBe(false); // no folder yet
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await env.control.choose();
+    expect(env.control.inFolder(declined.id)).toBe(false); // the copy was declined
+    env.control.saved(env.open);
+    await settle();
+    expect(env.control.inFolder(env.open.id)).toBe(true);
+    await env.folder.retire('Open one');
+    await env.control.refresh();
+    expect(env.control.missing(env.open.id)).toBe(true);
+    expect(env.control.inFolder(env.open.id)).toBe(false); // missing from the folder
+    await env.control.disconnect();
+    expect(env.control.inFolder(env.open.id)).toBe(false);
+  });
+
   it('disconnect keeps browser projects', async () => {
     const handles = fakeHandles({ saved: 'Frame Designer', perm: 'granted' });
     const env = setup(handles);

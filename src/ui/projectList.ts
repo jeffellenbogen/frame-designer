@@ -223,9 +223,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
           draw();
         }, 'btn btn-small btn-quiet'),
         button('Delete', () => {
-          const fs = deps.folder?.state();
-          const inFolder = !!fs && fs !== 'unsupported' && fs !== 'none';
-          if (!confirm(inFolder
+          if (!confirm(deps.folder?.inFolder(s.id)
             ? `Delete “${s.name}”? Its folder moves to Deleted projects.`
             : `Delete “${s.name}”? This can't be undone.`)) return;
           store.remove(s.id);

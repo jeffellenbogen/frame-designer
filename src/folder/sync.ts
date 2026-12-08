@@ -355,6 +355,7 @@ export function createFolderSync(deps: SyncDeps) {
 
   return {
     syncAll: () => enqueue(syncAll),
+    /** Queues a folder save; it writes the browser copy only if it still matches p. */
     save(p: Project): Promise<void> {
       const snap = structuredClone(p);
       return enqueue(async () => {

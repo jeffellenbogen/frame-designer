@@ -183,8 +183,11 @@ describe('openProjectsDialog Delete', () => {
     localStorage.clear();
   });
 
-  /** Opens the dialog with a folder in `state` (none: no folder control) and clicks Delete on “Smith”; returns the confirm text. */
-  function deleteText(state: FolderState | null): string {
+  /**
+   * Opens the dialog with a folder in `folderState` (null: no folder control), where “Smith” has a folder
+   * copy only when `smithInFolder`, and clicks Delete on “Smith”; returns the confirm text.
+   */
+  function deleteText(folderState: FolderState | null, smithInFolder: boolean): string {
     if (!HTMLDialogElement.prototype.showModal) HTMLDialogElement.prototype.showModal = function () { this.open = true; };
     vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { this.open = true; });
     const store = createStore(localStorage);
@@ -194,8 +197,9 @@ describe('openProjectsDialog Delete', () => {
     const smith = defaultProject('wall');
     smith.name = 'Smith';
     store.save(smith);
-    const folder = state === null ? undefined : ({
-      state: () => state, missing: () => false, folderName: () => 'Frame Designer',
+    const folder = folderState === null ? undefined : ({
+      state: () => folderState, missing: () => false, folderName: () => 'Frame Designer',
+      inFolder: (id: string) => smithInFolder && id === smith.id,
       refresh: () => new Promise(() => undefined), removed: vi.fn(), saved: vi.fn(),
     } as unknown as FolderControl);
     const photos: PhotoStore = { put: async () => 'k', get: async () => null, remove: async () => undefined, keys: async () => [] };
@@ -203,27 +207,19 @@ describe('openProjectsDialog Delete', () => {
     const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
     const item = [...document.querySelectorAll('.project-item')].find((li) => li.querySelector('.project-name')?.textContent === 'Smith')!;
     [...item.querySelectorAll('button')].find((b) => b.textContent === 'Delete')!.click();
-    return ask.mock.calls[0][0] as string;
+    const text = ask.mock.calls[0][0] as string;
+    document.body.replaceChildren();
+    localStorage.clear();
+    vi.restoreAllMocks();
+    return text;
   }
 
-  it('with a folder connected, says the folder moves to Deleted projects', () => {
-    for (const state of ['saved', 'saving', 'error', 'disconnected'] as const) {
-      document.body.replaceChildren();
-      localStorage.clear();
-      vi.restoreAllMocks();
-      const t = deleteText(state);
-      expect(t).toBe('Delete “Smith”? Its folder moves to Deleted projects.');
-      expect(t).not.toContain("can't be undone");
-    }
+  it('a project with a folder copy says its folder moves to Deleted projects', () => {
+    expect(deleteText('saved', true)).toBe('Delete “Smith”? Its folder moves to Deleted projects.');
   });
 
-  it('without a folder, still warns it can\'t be undone', () => {
-    expect(deleteText(null)).toBe("Delete “Smith”? This can't be undone.");
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-    expect(deleteText('none')).toBe("Delete “Smith”? This can't be undone.");
-    document.body.replaceChildren();
-    vi.restoreAllMocks();
-    expect(deleteText('unsupported')).toBe("Delete “Smith”? This can't be undone.");
+  it('a project with no folder copy (declined or missing) still warns it can\'t be undone', () => {
+    expect(deleteText('saved', false)).toBe("Delete “Smith”? This can't be undone.");
+    expect(deleteText(null, false)).toBe("Delete “Smith”? This can't be undone.");
   });
 });
