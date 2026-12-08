@@ -149,8 +149,13 @@ export function createFolderSync(deps: SyncDeps) {
     return true;
   }
 
-  /** Puts the scan's photos into the photo store, then saves the project to the browser copy and records it. */
-  async function importScan(scan: Scan, sources: Source[], rec?: SyncRecord): Promise<void> {
+  /**
+   * Puts the scan's photos into the photo store, then saves the project to the browser copy and records it.
+   * Just before that save (no await in between), the browser copy is checked: if this is a conflict, or the
+   * copy changed since the scan saw it (`seen`), the current app version is first kept as a conflict copy,
+   * which is returned.
+   */
+  async function importScan(scan: Scan, sources: Source[], rec: SyncRecord | undefined, conflict: boolean, seen: string | null): Promise<Project | null> {
     if (scan.newText !== undefined) await folder.write(scan.dir, JSON_FILE, scan.newText);
     const keys = new Map<string, string>();
     for (const s of sources) keys.set(s.name, s.key ?? (await photos.put(s.blob!)));
@@ -162,6 +167,12 @@ export function createFolderSync(deps: SyncDeps) {
     for (const f of p.frames) {
       const n = scan.files.art[f.id];
       f.art.imageKey = n ? (keys.get(n) ?? null) : null;
+    }
+    const app = store.load(p.id);
+    let copy: Project | null = null;
+    if (app && (conflict || app.updatedAt !== seen)) {
+      copy = { ...structuredClone(app), id: crypto.randomUUID(), name: conflictName(app.name, now()) };
+      if (!store.save(copy).ok) throw new Error("Couldn't keep the app version as a conflict copy.");
     }
     const r = store.save(p);
     if (!r.ok) throw new Error("Couldn't save the project from the folder to the browser.");
@@ -176,6 +187,7 @@ export function createFolderSync(deps: SyncDeps) {
         : { ...rec!.files[s.name], key };
     }
     setRecord(p.id, out);
+    return copy;
   }
 
   /** Reads the whole folder and decides what to do, changing nothing. Throws on any folder error. */
@@ -299,23 +311,11 @@ export function createFolderSync(deps: SyncDeps) {
           case 'import':
           case 'update':
           case 'conflict': {
-            // The browser copy may have been edited while the scan read the folder: then it's a conflict too.
-            const app = store.load(a.id);
-            if (a.kind !== 'conflict' && (!app || app.updatedAt === a.seen)) {
-              await importScan(a.scan, a.sources, a.rec);
+            const copy = await importScan(a.scan, a.sources, a.rec, a.kind === 'conflict', a.seen);
+            if (!copy) {
               (a.kind === 'import' ? report.imported : report.updated).push(a.id);
               break;
             }
-            if (!app) {
-              await importScan(a.scan, a.sources, a.rec);
-              report.updated.push(a.id);
-              break;
-            }
-            // The app version is kept first, under a new id, before the disk version replaces it.
-            const copy: Project = { ...structuredClone(app), id: crypto.randomUUID(), name: conflictName(app.name, now()) };
-            const r = store.save(copy);
-            if (!r.ok) throw new Error("Couldn't keep the app version as a conflict copy.");
-            await importScan(a.scan, a.sources, a.rec);
             report.conflicts.push(a.id);
             if (await doSave(copy)) report.written.push(copy.id);
             break;

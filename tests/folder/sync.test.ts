@@ -446,6 +446,80 @@ describe('folder sync', () => {
     expect(widths).toContain(222);
   });
 
+  it('an app edit made while a scan stores photos is not overwritten', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await env.folder.write('Smith', 'room.jpg', new Blob(['a different room photo'], { type: 'image/jpeg' }));
+    await tick();
+    const put = env.photos.put.bind(env.photos);
+    let edit: (() => void) | null = () => {
+      p.wall.width = 222;
+      env.store.save(p);
+    };
+    env.photos.put = async (b) => {
+      const key = await put(b);
+      if (edit) { edit(); edit = null; }
+      return key;
+    };
+    const r = await env.sync.syncAll();
+    env.photos.put = put;
+    expect(r.conflicts).toEqual([p.id]);
+    expect(r.updated).toEqual([]);
+    const widths = env.store.list().map((s) => env.store.load(s.id)!.wall.width);
+    expect(widths).toContain(222);
+  });
+
+  it('a conflict copy includes an app edit made while the scan stores photos', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await editDiskJson(env, 'Smith', (j) => { j.name = 'Disk name'; });
+    await env.folder.write('Smith', 'room.jpg', new Blob(['a different room photo'], { type: 'image/jpeg' }));
+    await tick();
+    p.wall.width = 200;
+    env.store.save(p);
+    const put = env.photos.put.bind(env.photos);
+    let edit: (() => void) | null = () => {
+      p.wall.width = 333;
+      env.store.save(p);
+    };
+    env.photos.put = async (b) => {
+      const key = await put(b);
+      if (edit) { edit(); edit = null; }
+      return key;
+    };
+    const r = await env.sync.syncAll();
+    env.photos.put = put;
+    expect(r.conflicts).toEqual([p.id]);
+    expect(env.store.load(p.id)!.name).toBe('Disk name');
+    const copy = env.store.list().find((s) => s.name === 'Smith (conflict copy 2026-12-07)')!;
+    expect(env.store.load(copy.id)!.wall.width).toBe(333);
+  });
+
+  it('a both-changed project deleted from the browser during a scan takes the disk version', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await editDiskJson(env, 'Smith', (j) => { j.name = 'Disk name'; });
+    await env.folder.write('Smith', 'room.jpg', new Blob(['a different room photo'], { type: 'image/jpeg' }));
+    await tick();
+    p.wall.width = 200;
+    env.store.save(p);
+    const read = env.folder.read.bind(env.folder);
+    let edit: (() => void) | null = () => env.store.remove(p.id);
+    env.folder.read = async (dir, file) => {
+      const out = await read(dir, file);
+      if (file === 'room.jpg' && edit) { edit(); edit = null; }
+      return out;
+    };
+    const r = await env.sync.syncAll();
+    env.folder.read = read;
+    expect(r).toMatchObject({ ok: true, conflicts: [], updated: [p.id] });
+    expect(env.store.list()).toHaveLength(1);
+    expect(env.store.load(p.id)!.name).toBe('Disk name');
+  });
+
   it('a folder renamed in Finder keeps its name when the project is saved', async () => {
     const env = setup();
     const p = await roomProject(env);
