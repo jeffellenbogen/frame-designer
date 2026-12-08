@@ -34,7 +34,8 @@ describe('memoryFolder', () => {
   it('listDirs excludes Deleted projects', async () => {
     const f = memoryFolder();
     await f.write('A', 'a', '1');
-    await f.write(DELETED_DIR, 'x', '1');
+    await f.write('A', 'b', '1');
+    await f.retire('A', 'b');
     expect(await f.listDirs()).toEqual(['A']);
   });
 
@@ -43,10 +44,10 @@ describe('memoryFolder', () => {
     await f.write('A', 'room.jpg', 'one');
     await f.retire('A', 'room.jpg');
     expect(await f.read('A', 'room.jpg')).toBeNull();
-    expect(await text(await f.read(DELETED_DIR, 'A room.jpg'))).toBe('one');
+    expect(await text(await f.peekDeleted('A room.jpg'))).toBe('one');
     await f.write('A', 'room.jpg', 'two');
     await f.retire('A', 'room.jpg');
-    const names = (await f.listFiles(DELETED_DIR)).map((i) => i.name);
+    const names = f.deletedNames();
     expect(names).toHaveLength(2);
   });
 
@@ -63,8 +64,8 @@ describe('memoryFolder', () => {
     await f.retire('A');
     await f.write('A', 'a', 'second');
     await f.retire('A');
-    expect(await text(await f.read(`${DELETED_DIR}/A`, 'a'))).toBe('first');
-    expect(await text(await f.read(`${DELETED_DIR}/A (2)`, 'a'))).toBe('second');
+    expect(await text(await f.peekDeleted('A/a'))).toBe('first');
+    expect(await text(await f.peekDeleted('A (2)/a'))).toBe('second');
   });
 
   it('renameDir moves every file', async () => {
@@ -86,5 +87,29 @@ describe('memoryFolder', () => {
     await expect(f.write('A', 'a', '1')).rejects.toThrow();
     await expect(f.retire('A')).rejects.toThrow();
     await expect(f.renameDir('A', 'B')).rejects.toThrow();
+  });
+
+  it('renameDir onto an existing dir rejects and leaves both untouched', async () => {
+    const f = memoryFolder();
+    await f.write('Kitchen', 'room.jpg', 'mine');
+    await f.write('Kitchen draft', 'room.jpg', 'draft');
+    await expect(f.renameDir('Kitchen draft', 'Kitchen')).rejects.toThrow();
+    expect(await text(await f.read('Kitchen', 'room.jpg'))).toBe('mine');
+    expect(await text(await f.read('Kitchen draft', 'room.jpg'))).toBe('draft');
+  });
+
+  it('refuses Deleted projects as a dir argument (case-insensitive)', async () => {
+    const f = memoryFolder();
+    await f.write('A', 'a', '1');
+    for (const d of [DELETED_DIR, DELETED_DIR.toLowerCase()]) {
+      await expect(f.write(d, 'x', '1')).rejects.toThrow();
+      await expect(f.read(d, 'x')).rejects.toThrow();
+      await expect(f.listFiles(d)).rejects.toThrow();
+      await expect(f.retire(d)).rejects.toThrow();
+      await expect(f.retire(d, 'x')).rejects.toThrow();
+      await expect(f.renameDir('A', d)).rejects.toThrow();
+      await expect(f.renameDir(d, 'B')).rejects.toThrow();
+    }
+    expect(await f.listDirs()).toEqual(['A']);
   });
 });

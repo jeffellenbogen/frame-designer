@@ -18,11 +18,20 @@ export interface ProjectFolder {
   renameDir(from: string, to: string): Promise<void>;
 }
 
+/** Callers never address the bin directly; only retire writes there. */
+function refuseBin(...dirs: string[]): void {
+  for (const d of dirs) {
+    if (d.toLowerCase() === DELETED_DIR.toLowerCase()) throw new Error(`"${DELETED_DIR}" is reserved`);
+  }
+}
+
 const asBlob = (d: Blob | string): Blob => (typeof d === 'string' ? new Blob([d]) : d);
 
 interface Entry { data: Blob; lastModified: number }
 
-export function memoryFolder(name = 'Frame Designer'): ProjectFolder & { failing: boolean } {
+export function memoryFolder(
+  name = 'Frame Designer',
+): ProjectFolder & { failing: boolean; peekDeleted(path: string): Blob | null; deletedNames(): string[] } {
   const dirs = new Map<string, Map<string, Entry>>();
   const folder = {
     name,
@@ -33,20 +42,24 @@ export function memoryFolder(name = 'Frame Designer'): ProjectFolder & { failing
     },
     async listFiles(dir: string) {
       guard();
+      refuseBin(dir);
       return [...(dirs.get(dir) ?? [])].map(([n, e]) => ({ name: n, size: e.data.size, lastModified: e.lastModified }));
     },
     async read(dir: string, file: string) {
       guard();
+      refuseBin(dir);
       return dirs.get(dir)?.get(file)?.data ?? null;
     },
     async write(dir: string, file: string, data: Blob | string) {
       guard();
+      refuseBin(dir);
       let d = dirs.get(dir);
       if (!d) dirs.set(dir, (d = new Map()));
       d.set(file, { data: asBlob(data), lastModified: Date.now() });
     },
     async retire(dir: string, file?: string) {
       guard();
+      refuseBin(dir);
       const d = dirs.get(dir);
       if (!d) return;
       if (file === undefined) {
@@ -64,12 +77,21 @@ export function memoryFolder(name = 'Frame Designer'): ProjectFolder & { failing
     },
     async renameDir(from: string, to: string) {
       guard();
+      refuseBin(from, to);
       const d = dirs.get(from);
-      if (!d) return;
-      const target = dirs.get(to) ?? new Map<string, Entry>();
-      for (const [n, e] of d) target.set(n, e);
-      dirs.set(to, target);
-      if (from !== to) dirs.delete(from);
+      if (!d || from === to) return;
+      if (dirs.has(to)) throw new Error(`"${to}" already exists`);
+      dirs.set(to, d);
+      dirs.delete(from);
+    },
+    /** Test peek into the bin: a path like "A room.jpg" (retired file) or "A/a.txt" (file in a retired folder). */
+    peekDeleted(path: string) {
+      const i = path.indexOf('/');
+      if (i < 0) return dirs.get(DELETED_DIR)?.get(path)?.data ?? null;
+      return dirs.get(`${DELETED_DIR}/${path.slice(0, i)}`)?.get(path.slice(i + 1))?.data ?? null;
+    },
+    deletedNames() {
+      return [...binNames()];
     },
   };
   function guard(): void {
@@ -112,12 +134,18 @@ export function directoryFolder(handle: FileSystemDirectoryHandle): ProjectFolde
     }
   }
   async function putFile(d: FileSystemDirectoryHandle, name: string, data: Blob | string): Promise<void> {
+    const existed = (await fileOf(d, name)) !== null;
     const w = await (await d.getFileHandle(name, { create: true })).createWritable();
     try {
       await w.write(data);
-    } finally {
-      await w.close();
+    } catch (e) {
+      try { await w.abort(); } catch { /* keep the original error */ }
+      if (!existed) {
+        try { await d.removeEntry(name); } catch { /* best effort: only the empty file this write made */ }
+      }
+      throw e;
     }
+    await w.close();
   }
   async function names(d: FileSystemDirectoryHandle): Promise<Set<string>> {
     const out = new Set<string>();
@@ -146,6 +174,7 @@ export function directoryFolder(handle: FileSystemDirectoryHandle): ProjectFolde
       return out;
     },
     async listFiles(dir) {
+      refuseBin(dir);
       const d = await dirOf(dir, false);
       if (!d) return [];
       const out: FileInfo[] = [];
@@ -157,14 +186,17 @@ export function directoryFolder(handle: FileSystemDirectoryHandle): ProjectFolde
       return out;
     },
     async read(dir, file) {
+      refuseBin(dir);
       const d = await dirOf(dir, false);
       return d ? fileOf(d, file) : null;
     },
     async write(dir, file, data) {
+      refuseBin(dir);
       const d = await dirOf(dir, true);
       await putFile(d!, file, data);
     },
     async retire(dir, file) {
+      refuseBin(dir);
       const d = await dirOf(dir, false);
       if (!d) return;
       const b = await bin();
@@ -181,10 +213,12 @@ export function directoryFolder(handle: FileSystemDirectoryHandle): ProjectFolde
       await d.removeEntry(file);
     },
     async renameDir(from, to) {
+      refuseBin(from, to);
       const d = await dirOf(from, false);
       if (!d || from === to) return;
+      if (await dirOf(to, false)) throw new Error(`"${to}" already exists`);
       const m = d as unknown as MovableHandle;
-      if (typeof m.move === 'function' && !(await dirOf(to, false))) {
+      if (typeof m.move === 'function') {
         try {
           await m.move(handle, to);
           return;
