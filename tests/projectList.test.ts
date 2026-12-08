@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest';
-import { embeddedPhotos, importProjectWithPhotos, isUsableProject, referencedPhotoKeys } from '../src/ui/projectList';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { migrateStoredProjects, embeddedPhotos, importProjectWithPhotos, isUsableProject, referencedPhotoKeys, openProjectsDialog } from '../src/ui/projectList';
+import type { FolderControl, FolderState } from '../src/ui/folderControl';
 import { defaultProject } from '../src/model/defaults';
-import { exportProject, importProject } from '../src/model/store';
+import { createStore, exportProject, importProject } from '../src/model/store';
 import type { PhotoStore } from '../src/model/photoStore';
 import type { Project } from '../src/model/types';
 
@@ -98,6 +99,43 @@ describe('importProjectWithPhotos', () => {
     expect(project.room!.photo.key).toBe('new-1');
     expect(photos.blobs.size).toBe(1);
   });
+
+  it('embeds art keys and re-keys them on import', async () => {
+    const photos = memoryPhotos();
+    const key = await photos.put(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+    const p = defaultProject('wall');
+    p.frames[0].art.imageKey = key;
+    const json = exportProject(p, await embeddedPhotos(p, photos));
+    const { project } = await importProjectWithPhotos(json, photos);
+    const k2 = project.frames[0].art.imageKey!;
+    expect(k2).not.toBe(key);
+    expect(await bytesOf((await photos.get(k2))!)).toEqual([1, 2, 3]);
+  });
+
+  it('clears artwork whose image is not in the file', async () => {
+    const p = defaultProject('wall');
+    p.frames[0].art.imageKey = 'gone';
+    const { project } = await importProjectWithPhotos(exportProject(p), memoryPhotos());
+    expect(project.frames[0].art.imageKey).toBeNull();
+  });
+
+  it('moves a v1 file\'s data-URL artwork into the store', async () => {
+    const p = defaultProject('wall') as unknown as { schemaVersion: number; frames: { art: Record<string, unknown> }[] };
+    p.schemaVersion = 1;
+    delete p.frames[0].art.imageKey;
+    p.frames[0].art.imageDataUrl = 'data:image/png;base64,AQID';
+    const photos = memoryPhotos();
+    const { project } = await importProjectWithPhotos(JSON.stringify({ project: p }), photos);
+    expect(project.schemaVersion).toBe(2);
+    expect(await bytesOf((await photos.get(project.frames[0].art.imageKey!))!)).toEqual([1, 2, 3]);
+  });
+
+  it('referencedPhotoKeys includes art keys', () => {
+    const p = defaultProject('wall');
+    p.frames[0].art.imageKey = 'a1';
+    const store = { list: () => [{ id: p.id }], load: () => p } as unknown as Parameters<typeof referencedPhotoKeys>[0];
+    expect([...referencedPhotoKeys(store)]).toEqual(['a1']);
+  });
 });
 
 describe('embeddedPhotos with a mask', () => {
@@ -121,5 +159,67 @@ describe('referencedPhotoKeys', () => {
     p.room = { photo: { key: 'ph', width: 4, height: 3 }, wallHeight: 92.5, leftWidth: 144, rightWidth: 94, focal35: 26, lines: {}, mask: 'mk' };
     const store = { list: () => [{ id: p.id }], load: () => p } as unknown as Parameters<typeof referencedPhotoKeys>[0];
     expect([...referencedPhotoKeys(store)].sort()).toEqual(['mk', 'ph']);
+  });
+});
+
+describe('migrateStoredProjects', () => {
+  it('does not save a stripped project when the photo store write fails', async () => {
+    const p = defaultProject('wall') as unknown as { schemaVersion: number; id: string; frames: { art: Record<string, unknown> }[] };
+    p.schemaVersion = 1;
+    p.frames[0].art.imageDataUrl = 'data:image/png;base64,AQID';
+    const save = vi.fn();
+    const store = { list: () => [{ id: p.id }], load: () => p, save } as unknown as Parameters<typeof migrateStoredProjects>[0];
+    const failing = { put: async () => { throw new Error('quota'); } } as unknown as PhotoStore;
+    await migrateStoredProjects(store, failing);
+    expect(save).not.toHaveBeenCalled();
+    expect(p.frames[0].art.imageDataUrl).toBe('data:image/png;base64,AQID');
+  });
+});
+
+describe('openProjectsDialog Delete', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+    localStorage.clear();
+  });
+
+  /**
+   * Opens the dialog with a folder in `folderState` (null: no folder control), where “Smith” has a folder
+   * copy only when `smithInFolder`, and clicks Delete on “Smith”; returns the confirm text.
+   */
+  function deleteText(folderState: FolderState | null, smithInFolder: boolean): string {
+    if (!HTMLDialogElement.prototype.showModal) HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    vi.spyOn(HTMLDialogElement.prototype, 'showModal').mockImplementation(function (this: HTMLDialogElement) { this.open = true; });
+    const store = createStore(localStorage);
+    const open = defaultProject('wall');
+    open.name = 'Open one';
+    store.save(open);
+    const smith = defaultProject('wall');
+    smith.name = 'Smith';
+    store.save(smith);
+    const folder = folderState === null ? undefined : ({
+      state: () => folderState, missing: () => false, folderName: () => 'Frame Designer',
+      inFolder: (id: string) => smithInFolder && id === smith.id,
+      refresh: () => new Promise(() => undefined), removed: vi.fn(), saved: vi.fn(),
+    } as unknown as FolderControl);
+    const photos: PhotoStore = { put: async () => 'k', get: async () => null, remove: async () => undefined, keys: async () => [] };
+    openProjectsDialog({ store, current: () => open, open: vi.fn(), create: vi.fn(), flush: vi.fn(), currentDeleted: vi.fn(), photos, folder });
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const item = [...document.querySelectorAll('.project-item')].find((li) => li.querySelector('.project-name')?.textContent === 'Smith')!;
+    [...item.querySelectorAll('button')].find((b) => b.textContent === 'Delete')!.click();
+    const text = ask.mock.calls[0][0] as string;
+    document.body.replaceChildren();
+    localStorage.clear();
+    vi.restoreAllMocks();
+    return text;
+  }
+
+  it('a project with a folder copy says its folder moves to Deleted projects', () => {
+    expect(deleteText('saved', true)).toBe('Delete “Smith”? Its folder moves to Deleted projects.');
+  });
+
+  it('a project with no folder copy (declined or missing) still warns it can\'t be undone', () => {
+    expect(deleteText('saved', false)).toBe("Delete “Smith”? This can't be undone.");
+    expect(deleteText(null, false)).toBe("Delete “Smith”? This can't be undone.");
   });
 });

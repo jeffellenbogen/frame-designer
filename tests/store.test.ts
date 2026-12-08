@@ -93,6 +93,14 @@ describe('store', () => {
     expect(() => importProject('null')).toThrow(/not a valid/i);
   });
 
+  it('readProjectFile accepts schemaVersion 1 and 2 and still rejects 3', () => {
+    const p = defaultProject('wall');
+    for (const v of [1, 2]) {
+      expect(readProjectFile(JSON.stringify({ project: { ...p, schemaVersion: v } })).project.frames).toHaveLength(p.frames.length);
+    }
+    expect(() => readProjectFile(JSON.stringify({ project: { ...p, schemaVersion: 3 } }))).toThrow(/unsupported/i);
+  });
+
   it('fills missing shop fields with defaults and drops malformed boards', () => {
     const p = defaultProject('wall') as unknown as Record<string, unknown>;
     delete p.boards; delete p.allowances; delete p.sticks; delete p.orientation;

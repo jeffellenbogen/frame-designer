@@ -1,6 +1,7 @@
 import type { Project } from '../model/types';
 import { createHistory, type History } from '../model/history';
 import { holdPhotos } from '../model/photoStore';
+import { projectPhotoKeys } from '../model/projectPhotos';
 import { button, el } from './fields';
 
 /** Text boxes keep the browser's own text undo. */
@@ -62,9 +63,7 @@ export function createUndoController(deps: UndoDeps): UndoController {
     redoBtn.disabled = !history.canRedo();
     const keys = new Set<string>();
     for (const s of history.states()) {
-      const room = (JSON.parse(s) as Project).room;
-      if (room?.photo.key) keys.add(room.photo.key);
-      if (room?.mask) keys.add(room.mask);
+      for (const k of projectPhotoKeys(JSON.parse(s) as Project)) keys.add(k);
     }
     holdPhotos(keys);
   }

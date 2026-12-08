@@ -3,6 +3,7 @@ import { defaultAllowances } from './defaults';
 import { APP_VERSION } from '../version';
 import { sanitizeRoom } from './room';
 import { claimPhotos } from './photoStore';
+import { projectPhotoKeys } from './projectPhotos';
 
 export type SaveResult = { ok: true } | { ok: false; reason: 'quota' | 'unknown' };
 export interface ProjectSummary { id: string; name: string; mode: ProjectMode; updatedAt: string }
@@ -44,7 +45,7 @@ export function createStore(storage: Storage) {
       const summary: ProjectSummary = { id: p.id, name: p.name, mode: p.mode, updatedAt: p.updatedAt };
       const index = [summary, ...readIndex().filter((s) => s.id !== p.id)];
       storage.setItem(INDEX_KEY, JSON.stringify(index));
-      claimPhotos(p.room?.photo.key, p.room?.mask);
+      claimPhotos(...projectPhotoKeys(p));
       return { ok: true };
     } catch (e) {
       return { ok: false, reason: isQuota(e) ? 'quota' : 'unknown' };
@@ -129,7 +130,7 @@ export function readProjectFile(json: string): { project: Project; photos: Recor
   if (!isObj(data)) throw new Error('This is not a valid project file.');
   const candidate = 'project' in data ? data.project : data;
   if (!isObj(candidate)) throw new Error('This is not a valid project file.');
-  if (candidate.schemaVersion !== 1) {
+  if (candidate.schemaVersion !== 1 && candidate.schemaVersion !== 2) {
     throw new Error('Unsupported project file version (not a valid project for this app version).');
   }
   if (

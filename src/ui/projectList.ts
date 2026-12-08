@@ -2,8 +2,10 @@ import type { Project, ProjectMode } from '../model/types';
 import { defaultProject } from '../model/defaults';
 import { createStore, exportProject, readProjectFile } from '../model/store';
 import { claimPhotos, prunePhotos, type PhotoStore } from '../model/photoStore';
+import { dataUrlToBlob, migrateArtImages, projectPhotoKeys } from '../model/projectPhotos';
 import { computeFrame } from '../calc/frameGeometry';
 import { button, el } from './fields';
+import type { FolderControl } from './folderControl';
 
 export type Store = ReturnType<typeof createStore>;
 
@@ -19,6 +21,8 @@ export interface ProjectsDeps {
   /** The open project was deleted: drop pending edits and open another one. */
   currentDeleted: () => void;
   photos: PhotoStore;
+  /** The project folder; the dialog shows its controls when the browser supports folders. */
+  folder?: FolderControl;
 }
 
 const LAST_KEY = 'fd:last';
@@ -91,23 +95,12 @@ const blobToDataUrl = (blob: Blob) => new Promise<string>((resolve, reject) => {
   r.readAsDataURL(blob);
 });
 
-function dataUrlToBlob(url: string): Blob {
-  const comma = url.indexOf(',');
-  const head = url.slice(5, comma), body = url.slice(comma + 1);
-  const type = head.split(';')[0];
-  if (!head.endsWith(';base64')) return new Blob([decodeURIComponent(body)], { type });
-  const bin = atob(body);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Blob([bytes], { type });
-}
-
-/** The project's room photo as data URLs keyed by its photo key; empty when there is none to embed. */
+/** The project's photos (room, outline, artwork) as data URLs keyed by photo key; missing ones are left out. */
 export async function embeddedPhotos(p: Project, photos: PhotoStore): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
-  for (const key of [p.room?.photo.key, p.room?.mask]) {
-    const blob = key ? await photos.get(key) : null;
-    if (key && blob) out[key] = await blobToDataUrl(blob);
+  for (const key of projectPhotoKeys(p)) {
+    const blob = await photos.get(key);
+    if (blob) out[key] = await blobToDataUrl(blob);
   }
   return out;
 }
@@ -116,9 +109,8 @@ export async function embeddedPhotos(p: Project, photos: PhotoStore): Promise<Re
 export function referencedPhotoKeys(store: Store): Set<string> {
   const keys = new Set<string>();
   for (const s of store.list()) {
-    const room = store.load(s.id)?.room;
-    if (room?.photo.key) keys.add(room.photo.key);
-    if (room?.mask) keys.add(room.mask);
+    const p = store.load(s.id);
+    if (p) for (const k of projectPhotoKeys(p)) keys.add(k);
   }
   return keys;
 }
@@ -138,25 +130,46 @@ export async function exportProjectFile(p: Project, photos: PhotoStore): Promise
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Reads a project file, storing its room photo under a new key; a room whose photo is missing is dropped. */
+/** Moves every saved v1 project's artwork into the photo store; saves each project that changed. */
+export async function migrateStoredProjects(store: Store, photos: PhotoStore): Promise<void> {
+  for (const { id } of store.list()) {
+    const p = store.load(id);
+    if (!p) continue;
+    try {
+      if (await migrateArtImages(p, photos)) store.save(p);
+    } catch { /* leave the project as it was; it is migrated again next start */ }
+  }
+}
+
+/** Stores the file's data URL under a new photo key; null when it is missing or unreadable. */
+async function restorePhoto(files: Record<string, string>, key: string, photos: PhotoStore): Promise<string | null> {
+  try {
+    const url = files[key];
+    return url ? await photos.put(dataUrlToBlob(url)) : null;
+  } catch { return null; }
+}
+
+/**
+ * Reads a project file, storing its photos (room, outline, artwork) under new keys. A room whose
+ * photo is missing is dropped; artwork whose image is missing is cleared. v1 files carry artwork as
+ * data URLs, which are moved into the store.
+ */
 export async function importProjectWithPhotos(json: string, photos: PhotoStore): Promise<{ project: Project; notice: string | null }> {
   const { project, photos: files } = readProjectFile(json);
-  if (!project.room) return { project, notice: null };
-  let blob: Blob | null = null;
-  try {
-    const url = files[project.room.photo.key];
-    if (url) blob = dataUrlToBlob(url);
-  } catch { /* unreadable data: treated as missing */ }
-  if (!blob) return { project: { ...project, room: null }, notice: NO_PHOTO_NOTICE };
-  project.room.photo.key = await photos.put(blob);
-  const maskKey = project.room.mask;
-  project.room.mask = null;
-  if (maskKey) {
-    try {
-      const url = files[maskKey];
-      if (url) project.room.mask = await photos.put(dataUrlToBlob(url));
-    } catch { /* unreadable mask: treated as missing */ }
+  const rekeyed = new Map<string, string | null>();
+  for (const f of project.frames) {
+    const old = f.art.imageKey;
+    if (!old) continue;
+    if (!rekeyed.has(old)) rekeyed.set(old, await restorePhoto(files, old, photos));
+    f.art.imageKey = rekeyed.get(old) ?? null;
   }
+  await migrateArtImages(project, photos);
+  if (!project.room) return { project, notice: null };
+  const photoKey = await restorePhoto(files, project.room.photo.key, photos);
+  if (!photoKey) return { project: { ...project, room: null }, notice: NO_PHOTO_NOTICE };
+  project.room.photo.key = photoKey;
+  const maskKey = project.room.mask;
+  project.room.mask = maskKey ? await restorePhoto(files, maskKey, photos) : null;
   return { project, notice: null };
 }
 
@@ -181,11 +194,13 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     if (items.length === 0) list.append(el('li', 'empty', 'No saved projects.'));
     for (const s of items) {
       const isCurrent = s.id === deps.current().id;
+      const missing = !!deps.folder?.missing(s.id);
       const li = el('li', `project-item${isCurrent ? ' current' : ''}`);
       const info = el('div', 'project-info');
       const when = new Date(s.updatedAt);
       info.append(
         el('span', 'project-name', s.name || 'Untitled'),
+        ...(missing ? [el('span', 'project-missing', 'Missing from folder')] : []),
         el('span', 'project-meta', `${MODE_LABEL[s.mode] ?? s.mode} · ${Number.isNaN(when.getTime()) ? '' : when.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}${isCurrent ? ' · open now' : ''}`),
       );
       const actions = el('div', 'project-actions');
@@ -200,6 +215,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
           deps.flush();
           try {
             const copy = store.duplicate(s.id);
+            deps.folder?.saved(copy);
             say(`Made “${copy.name}”.`);
           } catch (e) {
             say(e instanceof Error ? e.message : "Couldn't duplicate the project.", true);
@@ -207,17 +223,58 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
           draw();
         }, 'btn btn-small btn-quiet'),
         button('Delete', () => {
-          if (!confirm(`Delete “${s.name}”? This can't be undone.`)) return;
+          if (!confirm(deps.folder?.inFolder(s.id)
+            ? `Delete “${s.name}”? Its folder moves to Deleted projects.`
+            : `Delete “${s.name}”? This can't be undone.`)) return;
           store.remove(s.id);
+          deps.folder?.removed(s.id); // its folder moves to Deleted projects
           if (isCurrent) deps.currentDeleted();
           prunePhotosFor(store, deps.photos);
           say(`Deleted “${s.name}”.`);
           draw();
         }, 'btn btn-small btn-quiet btn-danger'),
       );
+      if (missing) actions.prepend(...missingActions(s.id, s.name, isCurrent));
       li.append(info, actions);
       list.append(li);
     }
+  };
+
+  const missingActions = (id: string, name: string, isCurrent: boolean) => [
+    button('Put back in folder', () => {
+      deps.folder?.putBack(id).then(() => draw()).catch(() => say("Couldn't put the project back in the folder.", true));
+    }, 'btn btn-small'),
+    button('Remove', () => {
+      if (!confirm(`Remove “${name}” from this browser too?`)) return;
+      store.remove(id);
+      deps.folder?.forget(id);
+      if (isCurrent) deps.currentDeleted();
+      prunePhotosFor(store, deps.photos);
+      say(`Removed “${name}”.`);
+      draw();
+    }, 'btn btn-small btn-quiet btn-danger'),
+  ];
+
+  const folderRow = el('div', 'folder-row');
+  const drawFolder = () => {
+    const f = deps.folder;
+    folderRow.hidden = !f || f.state() === 'unsupported';
+    if (!f || folderRow.hidden) return;
+    const after = (p: Promise<unknown>) => p.then(() => { drawFolder(); draw(); });
+    if (f.state() === 'none') {
+      folderRow.replaceChildren(
+        el('span', 'folder-row-label', 'Folder'),
+        button('Choose folder…', () => after(f.choose()), 'btn btn-small'),
+        el('span', 'folder-row-hint', 'Keep projects and photos as files in a folder you choose.'),
+      );
+      return;
+    }
+    folderRow.replaceChildren(
+      el('span', 'folder-row-label', 'Folder'),
+      el('span', 'folder-row-name', f.folderName() ?? ''),
+      button('Change…', () => after(f.choose()), 'btn btn-small'),
+      button('Disconnect', () => after(f.disconnect()), 'btn btn-small btn-quiet'),
+    );
   };
 
   const newChoice = el('div', 'new-choice');
@@ -248,6 +305,7 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
           : "Couldn't save the imported project.", true);
         return;
       }
+      deps.folder?.saved(p); // opening it no longer saves it again, so the folder hears about it here
       deps.open(p);
       if (!notice) { close(); return; }
       say(notice); // stays open so the notice is seen; the imported project is open behind
@@ -268,8 +326,10 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
     }),
     fileInput,
   );
-  dialog.append(head, toolbar, newChoice, message, list);
+  dialog.append(head, folderRow, toolbar, newChoice, message, list);
   document.body.append(dialog);
+  drawFolder();
   draw();
   dialog.showModal();
+  deps.folder?.refresh().then(() => { drawFolder(); draw(); }).catch(() => { /* the header status shows it */ });
 }

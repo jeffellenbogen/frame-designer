@@ -2,6 +2,7 @@ import type { FrameDims, FrameSpec, Project, ProjectMode } from '../model/types'
 import { defaultFrame } from '../model/defaults';
 import { createStore } from '../model/store';
 import { createPhotoStore } from '../model/photoStore';
+import { setArtSource } from '../scene/frameMesh';
 import { computeFrame } from '../calc/frameGeometry';
 import { clampPlacement, wallSizeFor } from '../scene/placement';
 import { Viewport, type ViewName } from '../scene/viewport';
@@ -15,12 +16,15 @@ import { renderFrameForm, type FrameForm } from './frameForm';
 import { openShopSheetView } from './shopSheet';
 import { createUndoController } from './undo';
 import { renderDerived, renderWarnings } from './derivedPanel';
+import { createFolderControl } from './folderControl';
 import {
-  NEW_NAME, downloadFile, initialProject, isUsableProject, newProject, openProjectsDialog, rememberLast, safeFilename,
+  NEW_NAME, downloadFile, initialProject, isUsableProject, migrateStoredProjects, newProject, openProjectsDialog,
+  rememberLast, safeFilename,
 } from './projectList';
 
 const SAVE_MS = 500;
 const QUOTA_MSG = "Couldn't save to this browser (storage full). Export the project to keep a copy.";
+const SAVE_FAIL_MSG = "Couldn't save to this browser. Export the project to keep a copy.";
 const WALL_COLORS = [
   { label: 'Warm white', value: '#ece8e1' },
   { label: 'Gallery white', value: '#f4f3ef' },
@@ -50,13 +54,19 @@ function segmented<T extends string>(items: { label: string; value: T; disabled?
   return { el: root, set };
 }
 
-export function mountApp(root: HTMLElement): void {
+export async function mountApp(root: HTMLElement): Promise<void> {
   const store = createStore(localStorage);
   const photos = createPhotoStore();
+  setArtSource(k => photos.get(k));
+  await migrateStoredProjects(store, photos);
   let project = initialProject(store);
   let dims = new Map<string, FrameDims>();
   let form: FrameForm | null = null;
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  const folder = createFolderControl({
+    store, photos, current: () => project, notify: showBanner, flush: () => { if (saveTimer !== undefined) flushSave(); },
+    reopen: p => { clearTimeout(saveTimer); saveTimer = undefined; openProject(p); }, // flush ran first; edits were kept as a copy
+  });
 
   // ---------- layout ----------
   root.replaceChildren();
@@ -102,6 +112,7 @@ export function mountApp(root: HTMLElement): void {
       create: mode => { const p = newProject(mode); openProject(p); flushSave(); },
       flush: flushSave,
       photos,
+      folder,
       currentDeleted: () => {
         clearTimeout(saveTimer);
         saveTimer = undefined;
@@ -112,6 +123,7 @@ export function mountApp(root: HTMLElement): void {
     })),
     button('Export PNG', () => downloadFile(`${safeFilename(project.name)}.png`, viewport.exportPng())),
     button('Shop sheet', () => openShopSheet(), 'btn btn-primary'),
+    folder.status,
     el('span', 'version', `v${APP_VERSION}`),
   );
   header.append(brand, nameInput, modes.el, actions);
@@ -125,7 +137,7 @@ export function mountApp(root: HTMLElement): void {
   const viewport = new Viewport(viewportHost);
   const undo = createUndoController({
     project: () => project, flush: flushSave, pointerHost: viewportHost,
-    restore: p => { project = p; rebuild(); flushSave(); },
+    restore: p => { project = { ...p, updatedAt: project.updatedAt }; rebuild(); flushSave(); }, // keep the save stamp
   });
   actions.prepend(undo.el);
   const changed = () => { recompute('all'); refresh(); flushSave(); };
@@ -249,9 +261,10 @@ export function mountApp(root: HTMLElement): void {
     clearTimeout(saveTimer);
     saveTimer = undefined;
     undo.checkpoint();
-    const r = store.save(project);
-    if (r.ok) { banner.hidden = true; return; }
-    showBanner(r.reason === 'quota' ? QUOTA_MSG : "Couldn't save to this browser. Export the project to keep a copy.");
+    const r = folder.persist(project); // browser copy, then folder; null when nothing changed
+    if (r?.ok && (bannerText.textContent === QUOTA_MSG || bannerText.textContent === SAVE_FAIL_MSG)) banner.hidden = true;
+    if (!r || r.ok) return;
+    showBanner(r.reason === 'quota' ? QUOTA_MSG : SAVE_FAIL_MSG);
   }
 
   function showBanner(text: string): void {
@@ -349,7 +362,7 @@ export function mountApp(root: HTMLElement): void {
     const f = selected();
     const d = f ? dims.get(f.id) : undefined;
     if (f && d) {
-      form = renderFrameForm(project, f, d, () => commit());
+      form = renderFrameForm(project, f, d, () => commit(), photos);
       left.append(form.el);
     } else {
       left.append(el('p', 'empty empty-panel', 'No frames yet. Add one to start designing.'));
@@ -379,4 +392,5 @@ export function mountApp(root: HTMLElement): void {
     showBanner("Couldn't open the last project; its saved data is damaged. Started a new one.");
   }
   undo.reset();
+  void folder.start();
 }
