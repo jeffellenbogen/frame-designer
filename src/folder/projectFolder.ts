@@ -114,7 +114,8 @@ interface IterableDir {
 }
 type MovableHandle = FileSystemHandle & { move?(dest: FileSystemDirectoryHandle, name?: string): Promise<void> };
 
-const isNotFound = (e: unknown): boolean => e instanceof DOMException && e.name === 'NotFoundError';
+/** By name, not instanceof DOMException: the error may come from another realm. */
+const isNotFound = (e: unknown): boolean => (e as { name?: string } | null)?.name === 'NotFoundError';
 
 export function directoryFolder(handle: FileSystemDirectoryHandle): ProjectFolder {
   async function dirOf(name: string, create: boolean): Promise<FileSystemDirectoryHandle | null> {

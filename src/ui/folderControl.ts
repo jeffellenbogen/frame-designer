@@ -269,7 +269,9 @@ export function createFolderControl(deps: FolderControlDeps) {
     }
     if (!hd) return;
     const g = ++gen;
-    // A new folder starts fresh: no sync state, and every browser project waits for the copy offer.
+    // A new folder starts fresh: no sync state, no saves meant for the old folder, and every browser
+    // project waits for the copy offer.
+    pending.clear();
     clearSync();
     writeIds(REMOVE_KEY, new Set());
     writeIds(SKIP_KEY, new Set(store.list().map((s) => s.id)));

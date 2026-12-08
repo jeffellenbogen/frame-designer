@@ -364,6 +364,42 @@ describe('folder sync', () => {
     expect(await text(env.folder.peekDeleted('Smith art - Frame 1.jpg'))).toBe('art-bytes');
   });
 
+  it('a renamed art file whose bytes only exist on disk is read into memory before the old file is retired', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await env.photos.remove(p.frames[0].art.imageKey!); // the bytes are only in the folder now
+    // A disk File, like the real folder's, can't be read once its file has moved to Deleted projects.
+    class DiskFile extends Blob {
+      gone = false;
+      override arrayBuffer(): Promise<ArrayBuffer> {
+        return this.gone ? Promise.reject(new DOMException('moved', 'NotReadableError')) : super.arrayBuffer();
+      }
+    }
+    const opened: { dir: string; file: string; f: DiskFile }[] = [];
+    const read = env.folder.read.bind(env.folder);
+    const retire = env.folder.retire.bind(env.folder);
+    env.folder.read = async (dir, file) => {
+      const b = await read(dir, file);
+      if (!b) return b;
+      const f = new DiskFile([b], { type: b.type });
+      opened.push({ dir, file, f });
+      return f;
+    };
+    env.folder.retire = async (dir, file) => {
+      await retire(dir, file);
+      for (const o of opened) if (o.dir === dir && (file === undefined || o.file === file)) o.f.gone = true;
+    };
+    p.frames[0].name = 'Big one';
+    env.store.save(p);
+    await env.sync.save(p);
+    env.folder.read = read;
+    env.folder.retire = retire;
+    expect(await names(env, 'Smith')).toEqual(['art - Big one.jpg', 'outline.png', 'project.json', 'room.jpg']);
+    expect(await text(await env.folder.read('Smith', 'art - Big one.jpg'))).toBe('art-bytes');
+    expect(readSync()[p.id].files['art - Big one.jpg']).toBeTruthy();
+  });
+
   it('copyAll writes only projects without a record', async () => {
     const env = setup();
     const a = await roomProject(env, 'A');
@@ -528,6 +564,39 @@ describe('folder sync', () => {
     expect(r).toMatchObject({ ok: true, conflicts: [], updated: [p.id] });
     expect(env.store.list()).toHaveLength(1);
     expect(env.store.load(p.id)!.name).toBe('Disk name');
+  });
+
+  it('a save queued during a scan never overwrites the disk version the scan took', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await editDiskJson(env, 'Smith', (j) => { (j.wall as { width: number }).width = 999; }); // the other Mac
+    await tick();
+    const done = env.sync.syncAll();
+    // The owner edits while the scan runs: persist saves to the browser and queues a folder save.
+    p.wall.width = 111;
+    env.store.save(p);
+    const queued = env.sync.save(p);
+    const r = await done;
+    await queued;
+    expect(r.conflicts).toEqual([p.id]);
+    expect((await diskJson(env, 'Smith')).project.wall.width).toBe(999);
+    expect(env.store.load(p.id)!.wall.width).toBe(999);
+    const copy = env.store.list().find((s) => s.name === 'Smith (conflict copy 2026-12-07)')!;
+    expect(env.store.load(copy.id)!.wall.width).toBe(111);
+  });
+
+  it('a queued save writes the browser copy as it is when the save runs', async () => {
+    const env = setup();
+    const p = await roomProject(env);
+    await env.sync.save(p);
+    await tick();
+    p.wall.width = 150;
+    env.store.save(p);
+    const queued = env.sync.save(p);
+    p.wall.width = 999; // the caller's object changes after the save was queued, not saved to the browser
+    await queued;
+    expect((await diskJson(env, 'Smith')).project.wall.width).toBe(150);
   });
 
   it('a folder renamed in Finder keeps its name when the project is saved', async () => {

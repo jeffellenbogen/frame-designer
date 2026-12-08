@@ -223,7 +223,11 @@ export function openProjectsDialog(deps: ProjectsDeps): void {
           draw();
         }, 'btn btn-small btn-quiet'),
         button('Delete', () => {
-          if (!confirm(`Delete “${s.name}”? This can't be undone.`)) return;
+          const fs = deps.folder?.state();
+          const inFolder = !!fs && fs !== 'unsupported' && fs !== 'none';
+          if (!confirm(inFolder
+            ? `Delete “${s.name}”? Its folder moves to Deleted projects.`
+            : `Delete “${s.name}”? This can't be undone.`)) return;
           store.remove(s.id);
           deps.folder?.removed(s.id); // its folder moves to Deleted projects
           if (isCurrent) deps.currentDeleted();

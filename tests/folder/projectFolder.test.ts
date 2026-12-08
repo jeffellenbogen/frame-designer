@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { memoryFolder } from '../../src/folder/projectFolder';
+import { directoryFolder, memoryFolder } from '../../src/folder/projectFolder';
 import { DELETED_DIR } from '../../src/folder/format';
 
 const text = (b: Blob | null): Promise<string | null> =>
@@ -111,5 +111,26 @@ describe('memoryFolder', () => {
       await expect(f.renameDir(d, 'B')).rejects.toThrow();
     }
     expect(await f.listDirs()).toEqual(['A']);
+  });
+});
+
+describe('directoryFolder', () => {
+  it('treats a NotFoundError from another realm (not a DOMException here) as missing', async () => {
+    const notFound = Object.assign(new Error('not found'), { name: 'NotFoundError' });
+    const handle = {
+      name: 'Frame Designer',
+      getDirectoryHandle: async () => { throw notFound; },
+    } as unknown as FileSystemDirectoryHandle;
+    const folder = directoryFolder(handle);
+    expect(await folder.listFiles('Nope')).toEqual([]);
+    expect(await folder.read('Nope', 'project.json')).toBeNull();
+  });
+
+  it('still throws other errors', async () => {
+    const handle = {
+      name: 'Frame Designer',
+      getDirectoryHandle: async () => { throw Object.assign(new Error('denied'), { name: 'NotAllowedError' }); },
+    } as unknown as FileSystemDirectoryHandle;
+    await expect(directoryFolder(handle).listFiles('Nope')).rejects.toThrow('denied');
   });
 });

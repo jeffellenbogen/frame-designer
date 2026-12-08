@@ -142,6 +142,19 @@ describe('createFolderControl', () => {
     expect(readSync()[other.id]).toBeUndefined();
   });
 
+  it('saves waiting for the old folder are not written into a newly chosen one after the copy is declined', async () => {
+    const env = setup(fakeHandles({ saved: 'Old folder', perm: 'prompt', pick: 'New folder' }));
+    const other = saveProject(env.store, 'Smith dining room');
+    await env.control.start();
+    expect(env.control.state()).toBe('disconnected');
+    env.control.saved(other); // waits for the old folder to reconnect
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await env.control.choose();
+    await settle();
+    expect(await env.folder.listDirs()).toEqual([]);
+    expect(readSync()[other.id]).toBeUndefined();
+  });
+
   it('disconnect keeps browser projects', async () => {
     const handles = fakeHandles({ saved: 'Frame Designer', perm: 'granted' });
     const env = setup(handles);

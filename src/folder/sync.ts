@@ -114,7 +114,11 @@ export function createFolderSync(deps: SyncDeps) {
       if (blobs.has(w.key)) continue;
       let b = await photos.get(w.key);
       const known = Object.keys(recFiles).find((n) => recFiles[n].key === w.key && present.has(n));
-      if (!b && known) b = await folder.read(dir, known);
+      if (!b && known) {
+        // Into memory first: the disk file may be retired below, which can make a File unreadable.
+        const f = await folder.read(dir, known);
+        if (f) b = new Blob([await f.arrayBuffer()], { type: f.type });
+      }
       if (b) blobs.set(w.key, b);
     }
     // A slot with no bytes anywhere is left out rather than pointing at a file that doesn't exist.
@@ -353,7 +357,13 @@ export function createFolderSync(deps: SyncDeps) {
     syncAll: () => enqueue(syncAll),
     save(p: Project): Promise<void> {
       const snap = structuredClone(p);
-      return enqueue(async () => { await doSave(snap); });
+      return enqueue(async () => {
+        // A scan that ran first may have replaced the browser copy (keeping these edits as a conflict
+        // copy); then this save is stale and must not write over the disk version it took.
+        const cur = store.load(snap.id);
+        if (!cur || cur.updatedAt !== snap.updatedAt) return;
+        await doSave(cur);
+      });
     },
     remove(id: string): Promise<void> {
       return enqueue(async () => {
