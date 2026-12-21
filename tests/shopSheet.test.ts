@@ -19,7 +19,7 @@ describe('shop sheet', () => {
   it('shows the reference values and the verdict', () => {
     const { project, frame, dims, cut, lumber } = setup();
     const text = renderShopSheet(project, frame, dims, cut, lumber).textContent ?? '';
-    for (const s of ['105 17/32"', '15/32"', '1 1/8"', '9/32"', '21 3/8"', '25 3/8"', 'Enough lumber', 'v0.5.5']) {
+    for (const s of ['105 17/32"', '15/32"', '1 1/8"', '9/32"', '21 3/8"', '25 3/8"', 'Enough lumber', 'v0.5.6']) {
       expect(text).toContain(s);
     }
     expect(text).toContain('Fence to near side of blade');
@@ -28,6 +28,16 @@ describe('shop sheet', () => {
     for (const h of ['1 Rough stock', '2 Milled stick', '3 Rabbet (table saw)', '4 Miters', '5 Package', '6 Summary']) {
       expect(text).toContain(h);
     }
+  });
+
+  it('gives the mat window at the front face and at the back of the bevel', () => {
+    const { project, frame, dims, cut, lumber } = setup();
+    const sheet = renderShopSheet(project, frame, dims, cut, lumber);
+    const cell = (k: string) => [...sheet.querySelectorAll('tr')].find((r) => r.querySelector('th')?.textContent === k)?.querySelector('td')?.textContent;
+    expect(cell('Mat window, front face')).toContain('(15.750)');
+    expect(cell('Mat window, back (45° bevel)')).toContain('(15.640)');
+    expect(cell('Mat window, back (45° bevel)')).toContain('(19.640)');
+    expect(sheet.textContent).toContain('Mat window offsets are to the front face');
   });
 
   it('blocks cutting when the design has errors and lists every warning', () => {

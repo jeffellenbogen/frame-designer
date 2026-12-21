@@ -217,9 +217,12 @@ function restSections(project: Project, frame: FrameSpec, dims: FrameDims, cut: 
   ];
   if (dims.matWindow && dims.matWindowOffset) {
     const o = dims.matWindowOffset;
+    const t = dims.layers.mat ?? 0;
+    const back = { width: Math.max(0, dims.matWindow.width - 2 * t), height: Math.max(0, dims.matWindow.height - 2 * t) };
     pkgRows.push(
       ['Mat outer cut size', formatSize(pk, { decimal: true })],
-      ['Mat window size', formatSize(dims.matWindow, { decimal: true })],
+      ['Mat window, front face', formatSize(dims.matWindow, { decimal: true })],
+      ['Mat window, back (45° bevel)', formatSize(back, { decimal: true })],
       ['Mat window offset, top', d(o.top)], ['Mat window offset, bottom', d(o.bottom)],
       ['Mat window offset, sides', d(o.left)],
     );
@@ -227,6 +230,9 @@ function restSections(project: Project, frame: FrameSpec, dims: FrameDims, cut: 
   }
   pkgRows.push(['Package stack', d(dims.stack)], ['Rabbet depth', d(dims.rabbetDepth)]);
   const pkg = sec('5 Package', kv(pkgRows));
+  if (dims.matWindow) {
+    pkg.append(el('p', 'sheet-note', `Mat window offsets are to the front face. A 45° bevel makes the opening at the back smaller by the mat thickness, ${d(dims.layers.mat ?? 0)}, on every side; for a square cut, use the front face size.`));
+  }
 
   const summary = sec('6 Summary', kv([
     ['Outer size', formatSize(dims.outer, { decimal: true })],

@@ -46,11 +46,11 @@ describe('artwork keeps the image proportions', () => {
     return { f, root: form.el };
   }
 
-  it('typing a width sets the height from the image ratio, in the same style', () => {
+  it('typing a width sets the height from the image ratio, as a decimal that is not over-rounded', () => {
     const { f, root } = setup(4 / 3, true);
     type(input(root, 'Width'), '28.5');
     expect(f.art.height).toBeCloseTo(21.375, 6);
-    expect(input(root, 'Height').value).toBe('21.4"');
+    expect(input(root, 'Height').value).toBe('21.375"');
     expect(f.typed?.['art.height']).toBe(1);
   });
 

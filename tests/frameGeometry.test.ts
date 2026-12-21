@@ -130,3 +130,23 @@ describe('computeFrame', () => {
     expect(codes(frame((f) => { f.art.height = NaN; }))).toContain('nonpositive');
   });
 });
+
+describe('art behind the mat must fit the rabbet', () => {
+  const at = (overlap: number, reveal: number, bottom = reveal) => computeFrame(frame((f) => {
+    f.mat.overlap = overlap; f.mat.reveal = reveal; f.mat.revealBottom = bottom;
+  })).warnings.filter((w) => w.code.startsWith('art-'));
+
+  it('errors when the art is bigger than the rabbet opening', () => {
+    const w = at(1, 0.25); // 16" art, 15 1/4" rabbet opening
+    expect(w.map((x) => [x.level, x.code])).toEqual([['error', 'art-exceeds-rabbet']]);
+  });
+  it('checks each side: a narrow reveal on one side is enough', () => {
+    expect(at(1, 2.5, 0.25).map((x) => x.code)).toEqual(['art-exceeds-rabbet']);
+  });
+  it('warns when the art only sticks out past the glass and backing', () => {
+    // room behind the mat: 0.375 rabbet + 0.25 reveal = 0.625 to the rabbet wall, 0.5625 to the package edge
+    expect(at(0.6, 0.25).map((x) => [x.level, x.code])).toEqual([['warn', 'art-exceeds-package']]);
+    expect(at(0.5625, 0.25)).toEqual([]);
+  });
+  it('says nothing for ordinary mats', () => { expect(at(0.125, 2.5)).toEqual([]); });
+});

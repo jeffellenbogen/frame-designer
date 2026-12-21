@@ -141,3 +141,33 @@ describe('planLumber', () => {
     expect(p.shortfall).toEqual(['Not enough strips: 1 more needed.']);
   });
 });
+
+describe('a workable layout is always found', () => {
+  it('the audit case: 109", 53" and two 30" strips hold a 37.6 × 30 frame', () => {
+    const lp = [37.605, 30.018, 37.605, 30.018];
+    const base = cutFor();
+    const cut = { ...base, pieces: base.pieces.map((p, i) => ({ ...p, longPoint: lp[i] })) };
+    const boards = [109, 53, 30, 30].map((length, i) => board({ id: `b${i}`, width: 2, length, count: 1 }));
+    const plan = planLumber(cut, boards, allow, 'face', 1);
+    expect(plan.enough).toBe(true);
+    expect(plan.shortfall).toEqual([]);
+    expect(plan.sticks.flatMap((s) => s.pieces)).toEqual(['top', 'right', 'bottom', 'left']);
+    for (const b of boards) {
+      const used = plan.sticks.filter((s) => s.boardId === b.id).reduce((n, s) => n + s.roughLength, 0);
+      expect(used).toBeLessThanOrEqual(b.length + 1e-9);
+      const left = plan.leftovers.find((l) => l.boardId === b.id);
+      if (used > 0) expect(left!.stripLengthLeft[0]).toBeCloseTo(b.length - used, 6);
+      else expect(left).toBeUndefined();
+    }
+  });
+
+  it('two sticks: the break after the right piece is kept when searching', () => {
+    const lp = [37.605, 30.018, 37.605, 30.018];
+    const base = cutFor(defaultFrame(), 2);
+    const cut = { ...base, pieces: base.pieces.map((p, i) => ({ ...p, longPoint: lp[i] })) };
+    const boards = [109, 53, 30, 30, 40].map((length, i) => board({ id: `b${i}`, width: 2, length, count: 1 }));
+    const plan = planLumber(cut, boards, allow, 'face', 2);
+    expect(plan.enough).toBe(true);
+    for (const s of plan.sticks) expect(s.pieces.join()).not.toContain('right,bottom');
+  });
+});
