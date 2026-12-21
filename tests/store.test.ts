@@ -219,3 +219,31 @@ describe('photos in project files', () => {
     expect(await photos.keys()).toEqual([photo]);
   });
 });
+
+describe('typed decimals and the art ratio in saved projects', () => {
+  it('round-trip through a project file', () => {
+    const p = defaultProject('wall');
+    p.typed = { 'wall.width': 2 };
+    p.frames[0].typed = { 'art.thickness': 3 };
+    p.frames[0].art.ratio = 1.5;
+    p.frames[0].art.keepRatio = true;
+    const back = importProject(exportProject(p));
+    expect(back.typed).toEqual({ 'wall.width': 2 });
+    expect(back.frames[0].typed).toEqual({ 'art.thickness': 3 });
+    expect(back.frames[0].art.ratio).toBe(1.5);
+    expect(back.frames[0].art.keepRatio).toBe(true);
+  });
+
+  it('bad entries from a hand-edited file are dropped', () => {
+    const p = defaultProject('wall') as unknown as Record<string, unknown> & { frames: Record<string, unknown>[] };
+    p.typed = { 'wall.width': 200, 'wall.height': 'x', ok: 2 };
+    p.frames[0].typed = 'nope';
+    (p.frames[0].art as Record<string, unknown>).ratio = -1;
+    (p.frames[0].art as Record<string, unknown>).keepRatio = true;
+    const back = importProject(JSON.stringify({ project: p }));
+    expect(back.typed).toEqual({ ok: 2 });
+    expect(back.frames[0].typed).toBeUndefined();
+    expect(back.frames[0].art.ratio).toBeUndefined();
+    expect(back.frames[0].art.keepRatio).toBeUndefined();
+  });
+});

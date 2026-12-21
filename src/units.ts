@@ -49,3 +49,14 @@ export function parseInches(text: string): number | null {
 export function ceil32(x: number): number {
   return Math.ceil(x * 32 - EPS) / 32;
 }
+
+/** Decimal places typed in a plain decimal ("28.67" → 2, "0.500" → 3, at most 4); null for whole numbers and fractions. */
+export function typedDecimals(text: string): number | null {
+  const m = text.replace(/["”″]/g, '').trim().match(/^\d*\.(\d+)$/);
+  return m ? Math.min(m[1].length, 4) : null;
+}
+
+/** Inches as a decimal with exactly `places` places: formatDecimal(0.5, 3) → '0.500"'. */
+export function formatDecimal(x: number, places: number): string {
+  return `${x.toFixed(places)}"`;
+}

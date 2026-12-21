@@ -1,4 +1,5 @@
 import type { FrameSpec, Pt, RoomLineId, RoomSetup, Segment } from './types';
+import { cleanTyped } from './typed';
 
 export const ROOM_LINE_IDS: RoomLineId[] = ['leftCeiling', 'leftFloor', 'rightCeiling', 'rightFloor'];
 
@@ -46,6 +47,7 @@ export function sanitizeRoom(raw: unknown): RoomSetup | null {
     focal35: pos(raw.focal35) ? raw.focal35 : null,
     lines,
     mask: typeof raw.mask === 'string' && raw.mask !== '' ? raw.mask : null,
+    ...(cleanTyped(raw.typed) ? { typed: cleanTyped(raw.typed) } : {}),
   };
 }
 

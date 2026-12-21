@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { inchField } from '../src/ui/fields';
+import { inchField, setFieldValue } from '../src/ui/fields';
 
 function type(field: HTMLElement, text: string): void {
   const input = field.querySelector('input') as HTMLInputElement;
@@ -79,5 +79,61 @@ describe('openOverlay', () => {
     expect(a.isConnected).toBe(false);
     expect(app.inert).toBe(false);
     app.remove();
+  });
+});
+
+describe('inchField decimals stay as typed', () => {
+  const blur = (f: HTMLElement) => (f.querySelector('input') as HTMLInputElement).dispatchEvent(new Event('blur'));
+  const shown = (f: HTMLElement) => (f.querySelector('input') as HTMLInputElement).value;
+  const slot = (start: number | null = null) => {
+    let d = start;
+    return { get: () => d, set: vi.fn((x: number | null) => { d = x; }) };
+  };
+
+  it('a typed decimal stays a decimal after blur, with the same places, and no hint', () => {
+    const s = slot();
+    const f = inchField('Width', 16, () => {}, { typed: s });
+    type(f, '28.67');
+    blur(f);
+    expect(shown(f)).toBe('28.67"');
+    expect(s.set).toHaveBeenLastCalledWith(2);
+    expect(f.querySelector('.field-hint')!.textContent).toBe('');
+  });
+
+  it('trailing zeros a caliper shows are kept', () => {
+    const f = inchField('Thickness', 0.1, () => {}, { typed: slot() });
+    type(f, '0.500');
+    blur(f);
+    expect(shown(f)).toBe('0.500"');
+  });
+
+  it('a typed fraction goes back to fractions', () => {
+    const s = slot(2);
+    const f = inchField('Width', 28.67, () => {}, { typed: s });
+    expect(shown(f)).toBe('28.67"');
+    type(f, '28 3/4');
+    blur(f);
+    expect(shown(f)).toBe('28 3/4"');
+    expect(s.set).toHaveBeenLastCalledWith(null);
+  });
+
+  it('a value set from elsewhere uses the remembered style', () => {
+    const f = inchField('Height', 20, () => {}, { typed: slot(3) });
+    setFieldValue(f, 21.4285714);
+    expect(shown(f)).toBe('21.429"');
+  });
+
+  it('without a slot, a decimal still keeps its places until the field is rebuilt', () => {
+    const f = inchField('Width', 16, () => {});
+    type(f, '1.25');
+    blur(f);
+    expect(shown(f)).toBe('1.25"');
+  });
+
+  it('invalid text does not change the remembered style', () => {
+    const s = slot(2);
+    const f = inchField('Width', 28.67, () => {}, { typed: s });
+    type(f, '28.6x');
+    expect(s.set).not.toHaveBeenCalled();
   });
 });

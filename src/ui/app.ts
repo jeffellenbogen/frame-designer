@@ -11,7 +11,7 @@ import { APP_VERSION } from '../version';
 import { formatSize } from '../units';
 import { createRoomController, stageHintText, viewChoices } from './roomPanel';
 import { createForegroundController } from './foreground';
-import { button, el, inchField, section, swatchField } from './fields';
+import { button, el, inchField, section, swatchField, typedSlot } from './fields';
 import { renderFrameForm, type FrameForm } from './frameForm';
 import { openShopSheetView } from './shopSheet';
 import { createUndoController } from './undo';
@@ -342,8 +342,8 @@ export async function mountApp(root: HTMLElement): Promise<void> {
     const w = project.wall;
     const row = el('div', 'field-row');
     row.append(
-      inchField('Width', w.width, n => { w.width = n; commit('all'); }, { commit: 'change', positive: true }),
-      inchField('Height', w.height, n => { w.height = n; commit('all'); }, { commit: 'change', positive: true }),
+      inchField('Width', w.width, n => { w.width = n; commit('all'); }, { commit: 'change', positive: true, typed: typedSlot(project, 'wall.width') }),
+      inchField('Height', w.height, n => { w.height = n; commit('all'); }, { commit: 'change', positive: true, typed: typedSlot(project, 'wall.height') }),
     );
     return section('Wall', row, swatchField('Color', WALL_COLORS, w.color, v => { w.color = v; commit(); }));
   }

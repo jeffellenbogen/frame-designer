@@ -9,6 +9,11 @@ function loadImage(src: string): Promise<HTMLImageElement> {
 
 /** Shrink an uploaded image so its long side is at most maxPx, as a JPEG data URL (quality 0.85). */
 export async function downscaleImage(file: File, maxPx = 1024): Promise<string> {
+  return (await downscaleImageSized(file, maxPx)).dataUrl;
+}
+
+/** downscaleImage, with the image's full pixel size (for its proportions). */
+export async function downscaleImageSized(file: File, maxPx = 1024): Promise<{ dataUrl: string; width: number; height: number }> {
   const url = URL.createObjectURL(file);
   try {
     const img = await loadImage(url);
@@ -23,7 +28,7 @@ export async function downscaleImage(file: File, maxPx = 1024): Promise<string> 
     g.fillStyle = '#ffffff'; // JPEG has no alpha; flatten transparency onto white
     g.fillRect(0, 0, w, h);
     g.drawImage(img, 0, 0, w, h);
-    return canvas.toDataURL('image/jpeg', 0.85);
+    return { dataUrl: canvas.toDataURL('image/jpeg', 0.85), width: img.naturalWidth, height: img.naturalHeight };
   } finally {
     URL.revokeObjectURL(url);
   }
