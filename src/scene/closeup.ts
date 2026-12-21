@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { FrameDims, FrameSpec } from '../model/types';
 import { buildFrameGroup, disposeFrameGroup } from './frameMesh';
 
-export type CloseupView = 'front' | 'corner' | 'section';
+export type CloseupView = 'front' | 'corner' | 'section' | 'side';
 
 /** Section camera angles, in degrees: yaw from the front (+z) toward the cut face (+x), pitch up. */
 export interface SectionTurn { yaw: number; pitch: number }
@@ -13,6 +13,26 @@ export const SECTION_PITCH: [number, number] = [-35, 50];
 const DEG_PER_PX = 0.4;
 
 const clamp = (v: number, [lo, hi]: [number, number]) => Math.min(hi, Math.max(lo, v));
+
+/** Zoom limits, as a multiple of the view's fitted size (1 = fit). */
+export const ZOOM_RANGE: [number, number] = [0.5, 12];
+export const clampZoom = (z: number): number => clamp(z, ZOOM_RANGE);
+
+/** The zoom after a wheel step: up zooms in. A trackpad pinch (ctrlKey) sends small deltas, so it counts more per pixel. */
+export function wheelZoom(zoom: number, deltaY: number, pinch: boolean): number {
+  return clampZoom(zoom * Math.exp(-deltaY * (pinch ? 0.01 : 0.0015)));
+}
+
+/** Pan offset in the view plane (world units along the camera's right and up). */
+export interface Pan { x: number; y: number }
+
+/**
+ * The pan after zooming in by `k` with the cursor at `at` (its world offset from the view centre),
+ * so the point under the cursor stays there.
+ */
+export function zoomAtPoint(pan: Pan, at: Pan, k: number): Pan {
+  return { x: pan.x + at.x * (1 - 1 / k), y: pan.y + at.y * (1 - 1 / k) };
+}
 
 /** The section angle after a drag of (dx, dy) pixels: right swings toward the front, down looks from above. */
 export function turnSection(t: SectionTurn, dx: number, dy: number): SectionTurn {
@@ -90,7 +110,15 @@ function applySection(group: THREE.Group, capSize: number): void {
 export class Closeup {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private camera = new THREE.PerspectiveCamera(30, 1, 0.05, 1000);
+  private persp = new THREE.PerspectiveCamera(30, 1, 0.05, 1000);
+  /** The side view is a true elevation: no perspective, so the layers line up as drawn. */
+  private ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 1000);
+  private get camera(): THREE.Camera { return this.view === 'side' ? this.ortho : this.persp; }
+  private zoom = 1;
+  private pan: Pan = { x: 0, y: 0 };
+  /** World units per screen pixel at the target, from the last framing (for panning and zoom-at-cursor). */
+  private unitsPerPx = 0;
+  private controls: HTMLElement;
   private group: THREE.Group | null = null;
   private sig = '';
   private view: CloseupView = 'front';
@@ -98,7 +126,7 @@ export class Closeup {
   private dims: FrameDims | null = null;
   private ro: ResizeObserver;
   private turn: SectionTurn = { ...SECTION_DEFAULT };
-  private drag: { x: number; y: number; id: number } | null = null;
+  private drag: { x: number; y: number; id: number; mode: 'turn' | 'pan' } | null = null;
 
   constructor(private container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true });
@@ -122,23 +150,86 @@ export class Closeup {
     el.addEventListener('pointerup', this.onUp);
     el.addEventListener('pointercancel', this.onUp);
     el.addEventListener('dblclick', this.onReset);
+    el.addEventListener('wheel', this.onWheel, { passive: false });
+    this.controls = document.createElement('div');
+    this.controls.className = 'closeup-zoom';
+    const btn = (text: string, title: string, fn: () => void) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'closeup-zoom-btn';
+      b.textContent = text;
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.addEventListener('click', fn);
+      return b;
+    };
+    this.controls.append(
+      btn('−', 'Zoom out', () => this.zoomBy(1 / 1.5)),
+      btn('+', 'Zoom in', () => this.zoomBy(1.5)),
+      btn('Fit', 'Fit the view', () => this.resetView()),
+    );
+    container.appendChild(this.controls);
     this.syncCursor();
   }
 
-  // Section only: drag turns the view around the cut, within limits; double-click resets.
+  /** Zooms about the view centre (the zoom buttons). */
+  zoomBy(k: number): void {
+    this.setZoom(this.zoom * k, { x: 0, y: 0 });
+  }
+
+  /** Back to the fitted view: zoom 1, no pan (and the default angle in Section). */
+  resetView(): void {
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+    if (this.view === 'section') this.turn = { ...SECTION_DEFAULT };
+    this.reframe();
+  }
+
+  private setZoom(z: number, at: Pan): void {
+    const next = clampZoom(z);
+    const k = next / this.zoom;
+    if (k === 1) return;
+    this.pan = zoomAtPoint(this.pan, at, k);
+    this.zoom = next;
+    if (this.zoom === 1) this.pan = { x: 0, y: 0 };
+    this.reframe();
+  }
+
+  private reframe(): void {
+    if (this.spec && this.dims) this.frameCamera(this.spec, this.dims);
+  }
+
+  /** The cursor's world offset from the view centre, along the camera's right and up. */
+  private offsetOf(e: { clientX: number; clientY: number }): Pan {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    return { x: (e.clientX - r.left - r.width / 2) * this.unitsPerPx, y: -(e.clientY - r.top - r.height / 2) * this.unitsPerPx };
+  }
+
+  private onWheel = (e: WheelEvent): void => {
+    if (!this.spec) return;
+    e.preventDefault();
+    this.setZoom(wheelZoom(this.zoom, e.deltaY, e.ctrlKey), this.offsetOf(e));
+  };
+
+  // Section: drag turns the view around the cut, within limits. Other views: drag pans once zoomed in.
+  // Double-click resets the view.
   private onDown = (e: PointerEvent): void => {
-    if (this.view !== 'section' || e.button !== 0) return;
-    this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    if (e.button !== 0) return;
+    const mode = this.view === 'section' ? 'turn' : 'pan';
+    if (mode === 'pan' && this.zoom <= 1) return;
+    this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId, mode };
     this.renderer.domElement.setPointerCapture?.(e.pointerId);
     this.renderer.domElement.classList.add('turning');
   };
 
   private onMove = (e: PointerEvent): void => {
     if (!this.drag || e.pointerId !== this.drag.id) return;
-    this.turn = turnSection(this.turn, e.clientX - this.drag.x, e.clientY - this.drag.y);
+    const dx = e.clientX - this.drag.x, dy = e.clientY - this.drag.y;
+    if (this.drag.mode === 'turn') this.turn = turnSection(this.turn, dx, dy);
+    else this.pan = { x: this.pan.x - dx * this.unitsPerPx, y: this.pan.y + dy * this.unitsPerPx };
     this.drag.x = e.clientX;
     this.drag.y = e.clientY;
-    if (this.spec && this.dims) this.frameCamera(this.spec, this.dims);
+    this.reframe();
   };
 
   private onUp = (): void => {
@@ -146,17 +237,15 @@ export class Closeup {
     this.renderer.domElement.classList.remove('turning');
   };
 
-  private onReset = (): void => {
-    if (this.view !== 'section') return;
-    this.turn = { ...SECTION_DEFAULT };
-    if (this.spec && this.dims) this.frameCamera(this.spec, this.dims);
-  };
+  private onReset = (): void => this.resetView();
 
   private syncCursor(): void {
     const el = this.renderer.domElement;
-    const on = this.view === 'section';
-    el.classList.toggle('turnable', on);
-    el.title = on ? 'Drag to turn · double-click to reset' : '';
+    const turn = this.view === 'section';
+    const pan = !turn && this.zoom > 1;
+    el.classList.toggle('turnable', turn || pan);
+    el.title = turn ? 'Drag to turn · scroll to zoom · double-click to reset'
+      : pan ? 'Drag to move · scroll to zoom · double-click to fit' : 'Scroll to zoom';
   }
 
   show(spec: FrameSpec, dims: FrameDims): void {
@@ -173,6 +262,7 @@ export class Closeup {
 
   setView(v: CloseupView): void {
     if (v === 'section' && this.view !== 'section') this.turn = { ...SECTION_DEFAULT };
+    if (v !== this.view) { this.zoom = 1; this.pan = { x: 0, y: 0 }; }
     this.view = v;
     this.syncCursor();
     this.rebuild();
@@ -185,6 +275,7 @@ export class Closeup {
     if (this.scene.background instanceof THREE.Texture) this.scene.background.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
+    this.controls.remove();
   }
 
   private removeGroup(): void {
@@ -202,7 +293,7 @@ export class Closeup {
     this.removeGroup();
     if (!spec || !dims) return;
     const group = buildFrameGroup(spec, dims);
-    if (view === 'section') applySection(group, Math.max(dims.outer.width, dims.outer.height, spec.moulding.depth) * 2);
+    if (view === 'section' || view === 'side') applySection(group, Math.max(dims.outer.width, dims.outer.height, spec.moulding.depth) * 2);
     this.group = group;
     this.scene.add(group);
     this.frameCamera(spec, dims);
@@ -225,29 +316,58 @@ export class Closeup {
         ({ yaw, pitch } = this.turn);
         fitW = fitH = Math.max(F * 2.4, D * 3);
         break;
+      case 'side':
+        // dead side-on through the top rail's cut: the profile and the stack in the rabbet, square to the screen
+        target = new THREE.Vector3(0, H / 2 - F * 0.9, D / 2);
+        yaw = 90; pitch = 0;
+        fitW = D * 2.2; fitH = Math.max(F * 2.2, D * 1.6);
+        break;
       default:
         target = new THREE.Vector3(0, 0, D / 2);
         yaw = 0; pitch = 0; fitW = W * 1.12; fitH = H * 1.12;
     }
+    fitW /= this.zoom;
+    fitH /= this.zoom;
     const y = (yaw * Math.PI) / 180, p = (pitch * Math.PI) / 180;
     const dir = new THREE.Vector3(Math.sin(y) * Math.cos(p), Math.sin(p), Math.cos(y) * Math.cos(p));
-    const t = Math.tan((this.camera.fov * Math.PI) / 360);
-    const aspect = Math.max(this.container.clientWidth, 1) / Math.max(this.container.clientHeight, 1);
-    const dist = Math.max(fitH / (2 * t), fitW / (2 * t * aspect));
-    this.camera.position.copy(target).addScaledVector(dir, dist);
-    this.camera.lookAt(target);
-    // Depth precision scales with the near plane; a near plane tied to the distance keeps the
-    // thin layers (art on backing, mat on art) from z-fighting when a large frame pushes the camera back.
-    this.camera.near = Math.max(0.05, dist / 100);
-    this.camera.far = dist * 4 + Math.max(W, H) * 2;
-    this.camera.updateProjectionMatrix();
+    // The camera's right and up, for the pan offset.
+    const right = new THREE.Vector3(0, 1, 0).cross(dir).normalize();
+    const up = dir.clone().cross(right).normalize();
+    target.addScaledVector(right, this.pan.x).addScaledVector(up, this.pan.y);
+    const hPx = Math.max(this.container.clientHeight, 1);
+    const aspect = Math.max(this.container.clientWidth, 1) / hPx;
+    const size = Math.max(W, H, D);
+    if (this.view === 'side') {
+      const half = Math.max(fitH / 2, fitW / (2 * aspect));
+      const o = this.ortho;
+      o.left = -half * aspect; o.right = half * aspect; o.top = half; o.bottom = -half;
+      const dist = size * 2 + 10;
+      o.position.copy(target).addScaledVector(dir, dist);
+      o.lookAt(target);
+      o.near = 0.05; o.far = dist * 2 + size;
+      o.updateProjectionMatrix();
+      this.unitsPerPx = (2 * half) / hPx;
+    } else {
+      const c = this.persp;
+      const t = Math.tan((c.fov * Math.PI) / 360);
+      const dist = Math.max(fitH / (2 * t), fitW / (2 * t * aspect));
+      c.position.copy(target).addScaledVector(dir, dist);
+      c.lookAt(target);
+      // Depth precision scales with the near plane; a near plane tied to the distance keeps the
+      // thin layers (art on backing, mat on art) from z-fighting when a large frame pushes the camera back.
+      c.near = Math.max(0.05, dist / 100);
+      c.far = dist * 4 + Math.max(W, H) * 2;
+      c.updateProjectionMatrix();
+      this.unitsPerPx = (2 * dist * t) / hPx;
+    }
+    this.syncCursor();
   }
 
   private resize(): void {
     const w = Math.max(this.container.clientWidth, 1), h = Math.max(this.container.clientHeight, 1);
     this.renderer.setSize(w, h);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
+    this.persp.aspect = w / h;
+    this.persp.updateProjectionMatrix();
     if (this.spec && this.dims) this.frameCamera(this.spec, this.dims);
   }
 }
