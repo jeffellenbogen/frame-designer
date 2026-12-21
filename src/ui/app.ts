@@ -154,6 +154,7 @@ export async function mountApp(root: HTMLElement): Promise<void> {
     { label: 'Front', value: 'front' },
     { label: 'Corner', value: 'corner' },
     { label: 'Section', value: 'section' },
+    { label: 'Side', value: 'side' },
   ], v => { closeup.setView(v); closeupViews.set(v); });
   closeupViews.el.classList.add('seg-small');
   closeupViews.set('front');

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { SECTION_DEFAULT, SECTION_PITCH, SECTION_YAW, turnSection } from '../src/scene/closeup';
+import { SECTION_DEFAULT, SECTION_PITCH, SECTION_YAW, ZOOM_RANGE, clampZoom, turnSection, wheelZoom, zoomAtPoint } from '../src/scene/closeup';
 
 describe('turnSection', () => {
   it('drag left swings toward the rear, drag down looks from higher up', () => {
@@ -27,5 +27,27 @@ describe('turnSection', () => {
   it('does not change the default it starts from', () => {
     turnSection(SECTION_DEFAULT, -50, 50);
     expect(SECTION_DEFAULT).toEqual({ yaw: 78, pitch: 10 });
+  });
+});
+
+describe('close-up zoom', () => {
+  it('a wheel step up zooms in, down zooms out, and a pinch moves faster per pixel', () => {
+    expect(wheelZoom(1, -100, false)).toBeGreaterThan(1);
+    expect(wheelZoom(1, 100, false)).toBeLessThan(1);
+    expect(wheelZoom(1, -10, true)).toBeGreaterThan(wheelZoom(1, -10, false));
+  });
+
+  it('stays within the zoom limits', () => {
+    expect(wheelZoom(1, -1e6, false)).toBe(ZOOM_RANGE[1]);
+    expect(wheelZoom(1, 1e6, false)).toBe(ZOOM_RANGE[0]);
+    expect(clampZoom(100)).toBe(ZOOM_RANGE[1]);
+  });
+
+  it('zooming at a point keeps that point under the cursor', () => {
+    // pan offset p, cursor at world offset c from the view centre: after zooming by k the point stays put
+    const k = 2;
+    const pan = zoomAtPoint({ x: 0, y: 0 }, { x: 4, y: -2 }, k);
+    expect(pan.x).toBeCloseTo(2, 6);
+    expect(pan.y).toBeCloseTo(-1, 6);
   });
 });

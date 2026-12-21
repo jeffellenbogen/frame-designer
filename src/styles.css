@@ -308,6 +308,7 @@ body {
   color: var(--muted);
 }
 .closeup {
+  position: relative;
   height: 230px;
   border-radius: 6px;
   overflow: hidden;
@@ -484,5 +485,12 @@ body {
 .undo-buttons { display: flex; gap: 2px; }
 .undo-buttons .btn:disabled { opacity: .4; cursor: default; }
 
-.closeup canvas.turnable { cursor: grab; touch-action: none; }
+.closeup canvas { touch-action: none; }
+.closeup canvas.turnable { cursor: grab; }
+.closeup-zoom { position: absolute; right: 6px; bottom: 6px; display: flex; gap: 4px; }
+.closeup-zoom-btn {
+  min-width: 26px; height: 24px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 5px;
+  background: rgba(255, 255, 255, .85); color: var(--text); font: inherit; font-size: 12px; cursor: pointer;
+}
+.closeup-zoom-btn:hover { background: #fff; }
 .closeup canvas.turnable.turning { cursor: grabbing; }
