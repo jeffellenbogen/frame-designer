@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { FrameDims, FrameSpec } from '../model/types';
 import { buildFrameGroup, disposeFrameGroup } from './frameMesh';
+import { drawSideSection, sideSectionLayout, type SideLayout } from './sideSection';
 
 export type CloseupView = 'front' | 'corner' | 'section' | 'side';
 
@@ -110,10 +111,10 @@ function applySection(group: THREE.Group, capSize: number): void {
 export class Closeup {
   private renderer: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
-  private persp = new THREE.PerspectiveCamera(30, 1, 0.05, 1000);
-  /** The side view is a true elevation: no perspective, so the layers line up as drawn. */
-  private ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.05, 1000);
-  private get camera(): THREE.Camera { return this.view === 'side' ? this.ortho : this.persp; }
+  private camera = new THREE.PerspectiveCamera(30, 1, 0.05, 1000);
+  /** The Side view is a flat drawing of the cut (sideSection.ts), not the 3D scene. */
+  private svg: SVGSVGElement;
+  private side: SideLayout | null = null;
   private zoom = 1;
   private pan: Pan = { x: 0, y: 0 };
   /** World units per screen pixel at the target, from the last framing (for panning and zoom-at-cursor). */
@@ -143,14 +144,21 @@ export class Closeup {
     this.ro.observe(container);
     this.resize();
     // continuous loop so late-loading art textures appear without extra wiring
-    this.renderer.setAnimationLoop(() => this.renderer.render(this.scene, this.camera));
-    const el = this.renderer.domElement;
-    el.addEventListener('pointerdown', this.onDown);
-    el.addEventListener('pointermove', this.onMove);
-    el.addEventListener('pointerup', this.onUp);
-    el.addEventListener('pointercancel', this.onUp);
-    el.addEventListener('dblclick', this.onReset);
-    el.addEventListener('wheel', this.onWheel, { passive: false });
+    this.renderer.setAnimationLoop(() => { if (this.view !== 'side') this.renderer.render(this.scene, this.camera); });
+    this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    this.svg.setAttribute('class', 'closeup-side');
+    this.svg.setAttribute('role', 'img');
+    this.svg.setAttribute('aria-label', 'Side view of the cut through the top rail');
+    this.svg.style.display = 'none';
+    container.appendChild(this.svg);
+    for (const el of [this.renderer.domElement, this.svg] as Element[]) {
+      el.addEventListener('pointerdown', this.onDown as EventListener);
+      el.addEventListener('pointermove', this.onMove as EventListener);
+      el.addEventListener('pointerup', this.onUp);
+      el.addEventListener('pointercancel', this.onUp);
+      el.addEventListener('dblclick', this.onReset);
+      el.addEventListener('wheel', this.onWheel as EventListener, { passive: false });
+    }
     this.controls = document.createElement('div');
     this.controls.className = 'closeup-zoom';
     const btn = (text: string, title: string, fn: () => void) => {
@@ -201,7 +209,7 @@ export class Closeup {
 
   /** The cursor's world offset from the view centre, along the camera's right and up. */
   private offsetOf(e: { clientX: number; clientY: number }): Pan {
-    const r = this.renderer.domElement.getBoundingClientRect();
+    const r = this.container.getBoundingClientRect();
     return { x: (e.clientX - r.left - r.width / 2) * this.unitsPerPx, y: -(e.clientY - r.top - r.height / 2) * this.unitsPerPx };
   }
 
@@ -218,8 +226,8 @@ export class Closeup {
     const mode = this.view === 'section' ? 'turn' : 'pan';
     if (mode === 'pan' && this.zoom <= 1) return;
     this.drag = { x: e.clientX, y: e.clientY, id: e.pointerId, mode };
-    this.renderer.domElement.setPointerCapture?.(e.pointerId);
-    this.renderer.domElement.classList.add('turning');
+    (e.currentTarget as Element | null)?.setPointerCapture?.(e.pointerId);
+    this.surface().classList.add('turning');
   };
 
   private onMove = (e: PointerEvent): void => {
@@ -234,17 +242,31 @@ export class Closeup {
 
   private onUp = (): void => {
     this.drag = null;
-    this.renderer.domElement.classList.remove('turning');
+    this.surface().classList.remove('turning');
   };
 
   private onReset = (): void => this.resetView();
 
+  /** The element the view is drawn on: the drawing in Side, the 3D canvas otherwise. */
+  private surface(): Element {
+    return this.view === 'side' ? this.svg : this.renderer.domElement;
+  }
+
   private syncCursor(): void {
-    const el = this.renderer.domElement;
+    const side = this.view === 'side';
+    this.svg.style.display = side ? '' : 'none';
+    this.renderer.domElement.style.display = side ? 'none' : '';
+    this.svg.classList.remove('turnable');
+    this.renderer.domElement.classList.remove('turnable');
+    const el = this.surface();
     const turn = this.view === 'section';
     const pan = !turn && this.zoom > 1;
     el.classList.toggle('turnable', turn || pan);
-    el.title = turn ? 'Drag to turn · scroll to zoom · double-click to reset'
+    if (side) {
+      this.svg.querySelector('title')?.remove();
+      return;
+    }
+    (el as HTMLElement).title = turn ? 'Drag to turn · scroll to zoom · double-click to reset'
       : pan ? 'Drag to move · scroll to zoom · double-click to fit' : 'Scroll to zoom';
   }
 
@@ -276,6 +298,7 @@ export class Closeup {
     this.renderer.dispose();
     this.renderer.domElement.remove();
     this.controls.remove();
+    this.svg.remove();
   }
 
   private removeGroup(): void {
@@ -291,15 +314,22 @@ export class Closeup {
     if (sig === this.sig) return;
     this.sig = sig;
     this.removeGroup();
-    if (!spec || !dims) return;
+    this.side = null;
+    if (!spec || !dims) { this.svg.replaceChildren(); return; }
+    if (view === 'side') {
+      this.side = sideSectionLayout(spec, dims);
+      this.frameCamera(spec, dims);
+      return;
+    }
     const group = buildFrameGroup(spec, dims);
-    if (view === 'section' || view === 'side') applySection(group, Math.max(dims.outer.width, dims.outer.height, spec.moulding.depth) * 2);
+    if (view === 'section') applySection(group, Math.max(dims.outer.width, dims.outer.height, spec.moulding.depth) * 2);
     this.group = group;
     this.scene.add(group);
     this.frameCamera(spec, dims);
   }
 
   private frameCamera(spec: FrameSpec, dims: FrameDims): void {
+    if (this.view === 'side') { this.frameSide(); return; }
     const W = dims.outer.width, H = dims.outer.height;
     const F = Math.max(spec.moulding.faceWidth, 0.25), D = Math.max(spec.moulding.depth, 0.25);
     let target: THREE.Vector3, yaw: number, pitch: number, fitW: number, fitH: number;
@@ -316,12 +346,6 @@ export class Closeup {
         ({ yaw, pitch } = this.turn);
         fitW = fitH = Math.max(F * 2.4, D * 3);
         break;
-      case 'side':
-        // dead side-on through the top rail's cut: the profile and the stack in the rabbet, square to the screen
-        target = new THREE.Vector3(0, H / 2 - F * 0.9, D / 2);
-        yaw = 90; pitch = 0;
-        fitW = D * 2.2; fitH = Math.max(F * 2.2, D * 1.6);
-        break;
       default:
         target = new THREE.Vector3(0, 0, D / 2);
         yaw = 0; pitch = 0; fitW = W * 1.12; fitH = H * 1.12;
@@ -336,38 +360,42 @@ export class Closeup {
     target.addScaledVector(right, this.pan.x).addScaledVector(up, this.pan.y);
     const hPx = Math.max(this.container.clientHeight, 1);
     const aspect = Math.max(this.container.clientWidth, 1) / hPx;
-    const size = Math.max(W, H, D);
-    if (this.view === 'side') {
-      const half = Math.max(fitH / 2, fitW / (2 * aspect));
-      const o = this.ortho;
-      o.left = -half * aspect; o.right = half * aspect; o.top = half; o.bottom = -half;
-      const dist = size * 2 + 10;
-      o.position.copy(target).addScaledVector(dir, dist);
-      o.lookAt(target);
-      o.near = 0.05; o.far = dist * 2 + size;
-      o.updateProjectionMatrix();
-      this.unitsPerPx = (2 * half) / hPx;
-    } else {
-      const c = this.persp;
-      const t = Math.tan((c.fov * Math.PI) / 360);
-      const dist = Math.max(fitH / (2 * t), fitW / (2 * t * aspect));
-      c.position.copy(target).addScaledVector(dir, dist);
-      c.lookAt(target);
-      // Depth precision scales with the near plane; a near plane tied to the distance keeps the
-      // thin layers (art on backing, mat on art) from z-fighting when a large frame pushes the camera back.
-      c.near = Math.max(0.05, dist / 100);
-      c.far = dist * 4 + Math.max(W, H) * 2;
-      c.updateProjectionMatrix();
-      this.unitsPerPx = (2 * dist * t) / hPx;
-    }
+    const c = this.camera;
+    const t = Math.tan((c.fov * Math.PI) / 360);
+    const dist = Math.max(fitH / (2 * t), fitW / (2 * t * aspect));
+    c.position.copy(target).addScaledVector(dir, dist);
+    c.lookAt(target);
+    // Depth precision scales with the near plane; a near plane tied to the distance keeps the
+    // thin layers (art on backing, mat on art) from z-fighting when a large frame pushes the camera back.
+    c.near = Math.max(0.05, dist / 100);
+    c.far = dist * 4 + Math.max(W, H) * 2;
+    c.updateProjectionMatrix();
+    this.unitsPerPx = (2 * dist * t) / hPx;
+    this.syncCursor();
+  }
+
+  /** Fits the Side drawing to the panel, then applies zoom and pan (pan.y is up, the drawing's u is down). */
+  private frameSide(): void {
+    const L = this.side;
+    if (!L) return;
+    const w = Math.max(this.container.clientWidth, 1), h = Math.max(this.container.clientHeight, 1);
+    // Room above for the caption, and below for the labels and the zoom buttons.
+    const top = 26, bottom = 74;
+    const fw = L.fit.x1 - L.fit.x0, fh = L.fit.u1 - L.fit.u0;
+    const scale = Math.min(w / fw, Math.max(h - top - bottom, 40) / fh) * this.zoom;
+    const cx = (L.fit.x0 + L.fit.x1) / 2 + this.pan.x;
+    const cu = (L.fit.u0 + L.fit.u1) / 2 - this.pan.y;
+    const cy = (top + h - bottom) / 2; // where the fitted drawing's centre sits on screen
+    this.unitsPerPx = 1 / scale;
+    drawSideSection(this.svg, L, { x0: cx - w / 2 / scale, u0: cu - cy / scale, scale }, w, h);
     this.syncCursor();
   }
 
   private resize(): void {
     const w = Math.max(this.container.clientWidth, 1), h = Math.max(this.container.clientHeight, 1);
     this.renderer.setSize(w, h);
-    this.persp.aspect = w / h;
-    this.persp.updateProjectionMatrix();
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
     if (this.spec && this.dims) this.frameCamera(this.spec, this.dims);
   }
 }

@@ -61,6 +61,10 @@ async function diskProject(folder: ReturnType<typeof memoryFolder>, name: string
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 20));
+/** Waits until `ok()` holds (up to 2 s): for work whose time depends on how busy the test run is. */
+async function until(ok: () => boolean): Promise<void> {
+  for (let t = 0; t < 100 && !ok(); t++) await settle();
+}
 
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
@@ -106,7 +110,7 @@ describe('createFolderControl', () => {
     const reconnect = [...env.control.status.querySelectorAll('button')].find((b) => b.textContent === 'Reconnect');
     expect(reconnect).toBeTruthy();
     reconnect!.click();
-    await settle();
+    await until(() => env.control.state() === 'saved');
     expect(handles.permission).toHaveBeenLastCalledWith(expect.anything(), true);
     expect(env.control.state()).toBe('saved');
     expect(env.control.status.textContent).toContain('Saved to folder');
