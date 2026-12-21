@@ -110,6 +110,24 @@ export function computeFrame(spec: FrameSpec): FrameDims {
       message: `The glass, mat and backing (${formatSize(pkg)}) would be smaller than the frame opening (${formatSize(sight)}) and fall out the front — reduce the clearance or widen the rabbet.`,
     });
   }
+  if (!nonpositive && matWindowOffset) {
+    // The art is centred on the window and reaches `overlap` past it on every side. Behind the mat there is
+    // the offset to the package edge, then the clearance, before the rabbet wall.
+    const over = pos(spec.mat.overlap) - Math.min(...Object.values(matWindowOffset));
+    if (over > c + EPS) {
+      warnings.push({
+        level: 'error',
+        code: 'art-exceeds-rabbet',
+        message: `The art (${formatSize({ width: artW, height: artH })}) doesn't fit in the rabbet (${formatSize(rabbetOpening)}) behind this mat — reduce the overlap or widen the reveal.`,
+      });
+    } else if (over > EPS) {
+      warnings.push({
+        level: 'warn',
+        code: 'art-exceeds-package',
+        message: `The art sticks out past the glass and backing by ${formatInches(over, { decimal: true })} and uses up clearance — reduce the overlap or widen the reveal.`,
+      });
+    }
+  }
   if (manualDepth !== null && stack > rabbetDepth + EPS) {
     warnings.push({
       level: 'warn',

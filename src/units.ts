@@ -60,3 +60,12 @@ export function typedDecimals(text: string): number | null {
 export function formatDecimal(x: number, places: number): string {
   return `${x.toFixed(places)}"`;
 }
+
+/**
+ * A value in the style it was typed: `places` decimals when they show it exactly, otherwise at least
+ * thousandths, so a value the app worked out (18.953) never reads as a rounder one (19.0).
+ */
+export function formatTyped(x: number, places: number): string {
+  const exact = Math.abs(Number(x.toFixed(places)) - x) < EPS;
+  return formatDecimal(x, exact ? places : Math.max(places, 3));
+}

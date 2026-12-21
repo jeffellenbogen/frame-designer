@@ -137,3 +137,21 @@ describe('inchField decimals stay as typed', () => {
     expect(s.set).not.toHaveBeenCalled();
   });
 });
+
+describe('a value worked out by the app is not over-rounded', () => {
+  const show = (places: number, v: number) => {
+    const f = inchField('Height', 1, () => {}, { typed: { get: () => places, set: () => {} } });
+    setFieldValue(f, v);
+    return (f.querySelector('input') as HTMLInputElement).value;
+  };
+  it('shows thousandths when the typed places would hide part of the value', () => {
+    expect(show(1, 18.9532486)).toBe('18.953"');
+    expect(show(1, 0.46875)).toBe('0.469"');
+    expect(show(2, 19.0663)).toBe('19.066"');
+  });
+  it('keeps the typed places when they show the value exactly', () => {
+    expect(show(1, 19)).toBe('19.0"');
+    expect(show(3, 0.5)).toBe('0.500"');
+    expect(show(2, 28.67)).toBe('28.67"');
+  });
+});

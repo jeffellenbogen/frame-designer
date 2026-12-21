@@ -1,4 +1,4 @@
-import { formatDecimal, formatInches, parseInches, typedDecimals } from '../units';
+import { formatInches, formatTyped, parseInches, typedDecimals } from '../units';
 import type { Preset } from '../model/defaults';
 
 /** Create an element with an optional class and text. */
@@ -71,7 +71,7 @@ export function inchField(
   const show = (v: number) => {
     places = opts.typed ? opts.typed.get() : places;
     if (places !== null) {
-      input.value = formatDecimal(v, places);
+      input.value = formatTyped(v, places);
       hint.textContent = '';
       return;
     }

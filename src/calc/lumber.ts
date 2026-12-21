@@ -69,7 +69,12 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
   function place(group: PieceName[]): boolean {
     const rough = roughLen(group);
     const strip = strips.find((s) => s.remaining >= rough - EPS);
-    if (!strip) return false;
+    if (strip) placeOn(strip, group);
+    return !!strip;
+  }
+
+  function placeOn(strip: Strip, group: PieceName[]): void {
+    const rough = roughLen(group);
     const offset = strip.board.length - strip.remaining;
     strip.remaining -= rough;
     const piecePositions: PiecePosition[] = [];
@@ -83,7 +88,48 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
       boardId: strip.board.id, boardCopy: strip.copy, strip: strip.index, pieces: group,
       finalLength: rough - allow.length, roughLength: rough, offset, piecePositions,
     });
-    return true;
+  }
+
+  /**
+   * Tries every way to split the pieces (in cut order) into sticks and every strip for each stick, fewest
+   * sticks first. Four pieces at most, and strips with the same length left are interchangeable, so it's quick.
+   */
+  function search(names: PieceName[]): { strip: Strip; group: PieceName[] }[] | null {
+    const splits: PieceName[][][] = [];
+    for (let mask = 0; mask < 1 << (names.length - 1); mask++) {
+      const groups: PieceName[][] = [[names[0]]];
+      let ok = true;
+      for (let i = 1; i < names.length; i++) {
+        if ((mask >> (i - 1)) & 1) groups.push([names[i]]);
+        else {
+          if (sticks === 2 && names[i - 1] === 'right') ok = false;
+          groups[groups.length - 1].push(names[i]);
+        }
+      }
+      if (ok) splits.push(groups);
+    }
+    splits.sort((a, b) => a.length - b.length);
+    for (const groups of splits) {
+      const left = strips.map((s) => s.board.length);
+      const chosen: number[] = [];
+      const fit = (g: number): boolean => {
+        if (g === groups.length) return true;
+        const need = roughLen(groups[g]);
+        const tried = new Set<number>();
+        for (let i = 0; i < left.length; i++) {
+          if (left[i] < need - EPS || tried.has(left[i])) continue;
+          tried.add(left[i]);
+          const before = left[i];
+          left[i] -= need;
+          chosen[g] = i;
+          if (fit(g + 1)) return true;
+          left[i] = before;
+        }
+        return false;
+      };
+      if (fit(0)) return groups.map((group, g) => ({ strip: strips[chosen[g]], group }));
+    }
+    return null;
   }
 
   let current: PieceName[] = [];
@@ -103,6 +149,15 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
     current.push(name);
   }
   if (!unplaced && current.length > 0 && !place(current)) unplaced = current;
+
+  // Placing each stick on the first strip that takes it can strand a later piece: look for a layout that works.
+  const found = unplaced ? search(packable) : null;
+  if (found) {
+    plan.sticks = [];
+    for (const s of strips) s.remaining = s.board.length;
+    for (const { strip, group } of found) placeOn(strip, group);
+    unplaced = null;
+  }
 
   if (unplaced) {
     // Count the extra full-length strips the remaining pieces would need.
