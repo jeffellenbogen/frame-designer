@@ -4,7 +4,7 @@ import { projectSegment, solveProjectRoom, type SolveResult } from '../calc/cali
 import type { RoomWall } from '../calc/roomGeometry';
 import { unwarpWall, type RGBAImage } from '../calc/unwarp';
 import { formatInches } from '../units';
-import { button, el, inchField, numberField, openOverlay } from './fields';
+import { button, el, inchField, numberField, openOverlay, typedSlot } from './fields';
 import {
   drawLines, drawLoupe, drawOutlines, drawHandles, fitRect, hitHandle, loupeRect, toCanvas, toPhoto,
   wallEdges, LINE_COLORS, type Fit,
@@ -99,9 +99,9 @@ export function openCalibrator(deps: CalibratorDeps): () => void {
   // Commit on Enter/blur: each commit re-clamps every frame's placement to the wall, so half-typed values must not count.
   const opts = { positive: true, commit: 'change' } as const;
   dims.append(
-    inchField('Wall height (floor to ceiling)', room.wallHeight, num('wallHeight'), opts),
-    inchField('Left wall width', room.leftWidth, num('leftWidth'), opts),
-    inchField('Right wall width', room.rightWidth, num('rightWidth'), opts),
+    inchField('Wall height (floor to ceiling)', room.wallHeight, num('wallHeight'), { ...opts, typed: typedSlot(room, 'wallHeight') }),
+    inchField('Left wall width', room.leftWidth, num('leftWidth'), { ...opts, typed: typedSlot(room, 'leftWidth') }),
+    inchField('Right wall width', room.rightWidth, num('rightWidth'), { ...opts, typed: typedSlot(room, 'rightWidth') }),
     lensField(),
   );
 

@@ -1,4 +1,4 @@
-import { formatInches, parseInches } from '../units';
+import { formatDecimal, formatInches, parseInches, typedDecimals } from '../units';
 import type { Preset } from '../model/defaults';
 
 /** Create an element with an optional class and text. */
@@ -25,6 +25,9 @@ function shell(label: string): { root: HTMLLabelElement; head: HTMLSpanElement; 
   return { root, head, control };
 }
 
+export { typedSlot, type TypedSlot } from '../model/typed';
+import type { TypedSlot } from '../model/typed';
+
 const setters = new WeakMap<HTMLElement, (v: number) => void>();
 
 /** Update an inch field's shown value from outside (skipped while the user is typing in it). */
@@ -49,7 +52,7 @@ export function inchField(
   label: string,
   value: number,
   onValid: (n: number) => void,
-  opts: { commit?: 'input' | 'change'; positive?: boolean } = {},
+  opts: { commit?: 'input' | 'change'; positive?: boolean; typed?: TypedSlot } = {},
 ): HTMLElement {
   const { root, head, control } = shell(label);
   root.classList.add('field-inch');
@@ -63,10 +66,23 @@ export function inchField(
   head.append(hint);
 
   let good = value;
+  // Decimal places the value was typed with (kept in the project when a slot is given); null shows fractions.
+  let places: number | null = opts.typed?.get() ?? null;
   const show = (v: number) => {
+    places = opts.typed ? opts.typed.get() : places;
+    if (places !== null) {
+      input.value = formatDecimal(v, places);
+      hint.textContent = '';
+      return;
+    }
     input.value = formatInches(v);
     // 32nds can't show thin stock like 0.055", so give the exact decimal beside it.
     hint.textContent = isExact32(v) ? '' : `${v.toFixed(3)}"`;
+  };
+  /** Remember how a valid entry was typed: a decimal keeps its places, a fraction or whole number shows fractions. */
+  const remember = () => {
+    places = typedDecimals(input.value);
+    opts.typed?.set(places);
   };
   const markInvalid = (bad: boolean) => {
     root.classList.toggle('invalid', bad);
@@ -84,12 +100,14 @@ export function inchField(
     markInvalid(n === null);
     if (n === null || opts.commit === 'change') return;
     good = n;
+    remember();
     onValid(n);
   });
   input.addEventListener('change', () => {
     const n = parse();
     if (n === null || opts.commit !== 'change') return;
     good = n;
+    remember();
     onValid(n);
   });
   input.addEventListener('blur', () => {
@@ -173,16 +191,18 @@ export function presetInchField(
   presets: Preset<number>[],
   value: number,
   onValid: (n: number) => void,
+  typed?: TypedSlot,
 ): HTMLElement {
   const wrap = el('div', 'preset-field');
   const match = presets.find(p => Math.abs(p.value - value) < 1e-6);
-  const custom = inchField('Custom thickness', value, onValid);
+  const custom = inchField('Custom thickness', value, onValid, { typed });
   custom.hidden = !!match;
   const options = [...presets.map((p, i) => ({ label: p.label, value: String(i) })), { label: 'Custom…', value: 'custom' }];
   const select = selectField(label, options, match ? String(presets.indexOf(match)) : 'custom', v => {
     custom.hidden = v !== 'custom';
     if (v !== 'custom') {
       const n = presets[Number(v)].value;
+      typed?.set(null); // a preset isn't a typed measurement
       setFieldValue(custom, n);
       onValid(n);
     }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatInches, formatSize, parseInches, ceil32 } from '../src/units';
+import { formatInches, formatSize, parseInches, ceil32, typedDecimals, formatDecimal } from '../src/units';
 
 describe('formatInches', () => {
   it('rounds to nearest 1/32 and reduces', () => {
@@ -53,5 +53,26 @@ describe('formatInches with negative values', () => {
 
   it('does not show a minus sign for values that round to zero', () => {
     expect(formatInches(-0.01)).toBe('0"');
+  });
+});
+
+describe('typedDecimals and formatDecimal', () => {
+  it('counts the decimal places typed, and null for whole numbers and fractions', () => {
+    expect(typedDecimals('28.67')).toBe(2);
+    expect(typedDecimals('0.500"')).toBe(3);
+    expect(typedDecimals('.055')).toBe(3);
+    expect(typedDecimals('28')).toBeNull();
+    expect(typedDecimals('23 3/4')).toBeNull();
+    expect(typedDecimals('abc')).toBeNull();
+  });
+
+  it('caps at four places', () => {
+    expect(typedDecimals('0.03125')).toBe(4);
+  });
+
+  it('formats with exactly the places given', () => {
+    expect(formatDecimal(28.67, 2)).toBe('28.67"');
+    expect(formatDecimal(0.5, 3)).toBe('0.500"');
+    expect(formatDecimal(0.055, 3)).toBe('0.055"');
   });
 });

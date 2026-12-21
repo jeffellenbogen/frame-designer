@@ -1,6 +1,6 @@
 import type { Board, Nominal, OrientationPref, Project, ShopAllowances } from '../model/types';
 import { NOMINAL_THICKNESS } from '../model/defaults';
-import { button, el, inchField, numberField, section, selectField, setFieldValue, textField } from './fields';
+import { button, el, inchField, numberField, section, selectField, setFieldValue, textField, typedSlot } from './fields';
 
 const NOMINALS: { label: string; value: Nominal }[] = [
   { label: '4/4', value: '4/4' },
@@ -33,11 +33,12 @@ function boardCard(b: Board, onChange: () => void, onRemove: () => void): HTMLEl
       (nominalField.querySelector('select') as HTMLSelectElement).value = 'custom';
     }
     onChange();
-  });
+  }, { typed: typedSlot(b, 'roughThickness') });
   const nominalField = selectField('Nominal', NOMINALS, b.nominal, v => {
     b.nominal = v;
     if (v !== 'custom') {
       b.roughThickness = NOMINAL_THICKNESS[v];
+      typedSlot(b, 'roughThickness').set(null); // a nominal size isn't a typed measurement
       setFieldValue(thickness, b.roughThickness);
     }
     onChange();
@@ -51,8 +52,8 @@ function boardCard(b: Board, onChange: () => void, onRemove: () => void): HTMLEl
   row1.append(nominalField, thickness);
   const row2 = el('div', 'field-row field-row-3');
   row2.append(
-    inchField('Width', b.width, n => { b.width = n; onChange(); }),
-    inchField('Length', b.length, n => { b.length = n; onChange(); }),
+    inchField('Width', b.width, n => { b.width = n; onChange(); }, { typed: typedSlot(b, 'width') }),
+    inchField('Length', b.length, n => { b.length = n; onChange(); }, { typed: typedSlot(b, 'length') }),
     numberField('Count', b.count, n => { b.count = n; onChange(); }, { min: 1, integer: true }),
   );
   card.append(head, row1, row2);
@@ -84,7 +85,7 @@ export function renderLumberForm(project: Project, onChange: () => void): HTMLEl
 
   const allowances = el('div', 'field-grid');
   for (const [key, label] of ALLOWANCES) {
-    allowances.append(inchField(label, project.allowances[key], n => { project.allowances[key] = n; onChange(); }));
+    allowances.append(inchField(label, project.allowances[key], n => { project.allowances[key] = n; onChange(); }, { typed: typedSlot(project, `allowances.${key}`) }));
   }
 
   const options = el('div', 'field-row');

@@ -2,6 +2,7 @@ import type { Board, Project, ProjectMode, ShopAllowances } from './types';
 import { defaultAllowances } from './defaults';
 import { APP_VERSION } from '../version';
 import { sanitizeRoom } from './room';
+import { withCleanTyped } from './typed';
 import { claimPhotos } from './photoStore';
 import { projectPhotoKeys } from './projectPhotos';
 
@@ -106,9 +107,17 @@ export function withShopDefaults(p: Project): Project {
   const allowances = Object.fromEntries(
     (Object.keys(def) as (keyof ShopAllowances)[]).map((k) => [k, num(given[k]) ? given[k] : def[k]]),
   ) as unknown as ShopAllowances;
+  const frames = (Array.isArray(raw.frames) ? p.frames : []).map((f) => {
+    if (typeof f !== 'object' || f === null || typeof f.art !== 'object' || f.art === null) return f;
+    const art = { ...f.art };
+    if (!(typeof art.ratio === 'number' && Number.isFinite(art.ratio) && art.ratio > 0)) delete art.ratio;
+    if (art.keepRatio !== true || art.ratio === undefined) delete art.keepRatio;
+    return withCleanTyped({ ...f, art });
+  });
   return {
-    ...p,
-    boards,
+    ...withCleanTyped(p),
+    frames,
+    boards: boards.map(withCleanTyped),
     allowances,
     sticks: raw.sticks === 2 ? 2 : 1,
     orientation: raw.orientation === 'face' || raw.orientation === 'edge' ? raw.orientation : 'auto',
