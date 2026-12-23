@@ -1,6 +1,6 @@
 {
   "name": "frame-designer",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "scripts": {
     "test": "vitest run",
     "dev": "vite",

@@ -22,6 +22,41 @@ export interface LumberPlan {
 
 const EPS = 1e-9;
 
+/** Rough length of one stick: the pieces end to end with kerfs and end trim, plus the length allowance. */
+export function roughStick(cut: CutList, group: PieceName[], allow: ShopAllowances): number {
+  return stickSpan(group.map((n) => cut.pieces.find((p) => p.name === n)!.longPoint), allow.sawKerf, allow.endTrim) + allow.length;
+}
+
+/** Where each piece of a stick lies, from the strip start, for a stick whose rough blank starts at `offset`. */
+export function layOutPieces(cut: CutList, group: PieceName[], offset: number, allow: ShopAllowances): PiecePosition[] {
+  const out: PiecePosition[] = [];
+  let at = offset + allow.length / 2 + allow.endTrim;
+  for (const name of group) {
+    const longPoint = cut.pieces.find((p) => p.name === name)!.longPoint;
+    out.push({ name, start: at, longPoint });
+    at += longPoint + allow.sawKerf * Math.SQRT2;
+  }
+  return out;
+}
+
+/** Every way to split the pieces, in cut order, into sticks: fewest sticks first. Two sticks always break after right. */
+export function splitPieces(names: PieceName[], sticks: 1 | 2): PieceName[][][] {
+  const splits: PieceName[][][] = [];
+  for (let mask = 0; mask < 1 << (names.length - 1); mask++) {
+    const groups: PieceName[][] = [[names[0]]];
+    let ok = true;
+    for (let i = 1; i < names.length; i++) {
+      if ((mask >> (i - 1)) & 1) groups.push([names[i]]);
+      else {
+        if (sticks === 2 && names[i - 1] === 'right') ok = false;
+        groups[groups.length - 1].push(names[i]);
+      }
+    }
+    if (ok) splits.push(groups);
+  }
+  return splits.sort((a, b) => a.length - b.length);
+}
+
 interface Strip { board: Board; copy: number; index: number; remaining: number }
 
 function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientation: Orientation, sticks: 1 | 2): LumberPlan {
@@ -54,8 +89,7 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
   }
   const maxLen = strips.reduce((m, s) => Math.max(m, s.board.length), 0);
 
-  const roughLen = (group: PieceName[]): number =>
-    stickSpan(group.map((n) => cut.pieces.find((p) => p.name === n)!.longPoint), allow.sawKerf, allow.endTrim) + allow.length;
+  const roughLen = (group: PieceName[]): number => roughStick(cut, group, allow);
 
   // Pieces that cannot fit any strip are reported and left out of packing.
   const packable: PieceName[] = [];
@@ -77,13 +111,7 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
     const rough = roughLen(group);
     const offset = strip.board.length - strip.remaining;
     strip.remaining -= rough;
-    const piecePositions: PiecePosition[] = [];
-    let at = offset + allow.length / 2 + allow.endTrim;
-    for (const name of group) {
-      const longPoint = cut.pieces.find((p) => p.name === name)!.longPoint;
-      piecePositions.push({ name, start: at, longPoint });
-      at += longPoint + allow.sawKerf * Math.SQRT2;
-    }
+    const piecePositions = layOutPieces(cut, group, offset, allow);
     plan.sticks.push({
       boardId: strip.board.id, boardCopy: strip.copy, strip: strip.index, pieces: group,
       finalLength: rough - allow.length, roughLength: rough, offset, piecePositions,
@@ -95,20 +123,7 @@ function attempt(cut: CutList, boards: Board[], allow: ShopAllowances, orientati
    * sticks first. Four pieces at most, and strips with the same length left are interchangeable, so it's quick.
    */
   function search(names: PieceName[]): { strip: Strip; group: PieceName[] }[] | null {
-    const splits: PieceName[][][] = [];
-    for (let mask = 0; mask < 1 << (names.length - 1); mask++) {
-      const groups: PieceName[][] = [[names[0]]];
-      let ok = true;
-      for (let i = 1; i < names.length; i++) {
-        if ((mask >> (i - 1)) & 1) groups.push([names[i]]);
-        else {
-          if (sticks === 2 && names[i - 1] === 'right') ok = false;
-          groups[groups.length - 1].push(names[i]);
-        }
-      }
-      if (ok) splits.push(groups);
-    }
-    splits.sort((a, b) => a.length - b.length);
+    const splits = splitPieces(names, sticks);
     for (const groups of splits) {
       const left = strips.map((s) => s.board.length);
       const chosen: number[] = [];
