@@ -4,7 +4,7 @@ import { computeCutList } from '../calc/cutList';
 import { buyText, planProject, type FrameJob, type ProjectPlan } from '../calc/projectLumber';
 import { APP_VERSION } from '../version';
 import { el } from './fields';
-import { allFrames, boardFigures, boardName, cap, f, leftoverTable, sec, table } from './sheetParts';
+import { allFrames, boardFigures, boardName, cap, f, leftoverTable, sec, stockTables, table } from './sheetParts';
 
 export interface AllFrames { jobs: FrameJob[]; errors: { name: string; messages: string[] }[]; plan: ProjectPlan }
 
@@ -70,20 +70,22 @@ export function renderAllFramesSheet(project: Project, { jobs, errors, plan }: A
 
   const rest = region('rest', el('div', 'sheet-rest'));
   if (plan.sticks.length) {
-    rest.append(sec('2 Strips and sticks', table(
+    const sticks = sec('2 Strips and sticks', table(
       ['Board', 'Strip', 'Rip width', 'Frame', 'Pieces', 'Rough length', 'Final length'],
       plan.sticks.map((s) => [
         boardName(project.boards.find((b) => b.id === s.boardId), s.boardCopy), String(s.strip + 1), f(s.stripWidth),
         s.tag, s.pieces.map(cap).join(', '), f(s.roughLength), f(s.finalLength),
-      ]))));
+      ])));
+    sticks.classList.add('sheet-long');
+    rest.append(sticks);
   }
   rest.append(el('p', 'sheet-note', "Use each frame's own sheet for its rabbet, miters, glass, mat and backing."));
 
   const foot = region('foot', el('footer', 'sheet-foot'));
   foot.append(el('span', '', `${project.name} · All frames · ${new Date().toLocaleDateString()} · Frame Designer v${APP_VERSION}`));
 
-  const s1 = el('section', 'sheet-section');
-  s1.append(el('h2', '', '1 Rough stock'), body);
+  const s1 = el('section', 'sheet-section sheet-long');
+  s1.append(el('h2', '', '1 Rough stock'), stockTables(project), body);
   root.append(head, design, s1, rest, foot);
   return root;
 }

@@ -448,7 +448,10 @@ body {
 .shop-sheet h2 { font-size: 16px; margin: 22px 0 8px; padding-bottom: 3px; border-bottom: 2px solid #000; }
 .shop-sheet h3 { font-size: 13px; margin: 12px 0 4px; }
 .sheet-sub { margin: 2px 0 0; color: #444; }
-.sheet-section, .board-figure, .sheet-table { break-inside: avoid; }
+.sheet-section, .board-figure, .sheet-table tr { break-inside: avoid; }
+.sheet-section.sheet-long { break-inside: auto; } /* may run over a page: keeping it whole would leave the page before it empty */
+.shop-sheet h2, .shop-sheet h3, .sheet-verdict, .board-figure figcaption { break-after: avoid; }
+.sheet-stock { display: none; } /* paper and PDF show this in place of the form */
 .sheet-table { border-collapse: collapse; width: 100%; margin: 6px 0; font-variant-numeric: tabular-nums; }
 .sheet-table th, .sheet-table td { border: 1px solid #888; padding: 3px 8px; text-align: left; }
 .sheet-table thead th { background: #eee; }
@@ -470,17 +473,21 @@ body {
 .sheet-design-warnings-title { margin: 0; font-weight: 700; }
 .sheet-foot { margin-top: 28px; padding-top: 6px; border-top: 1px solid #000; font-size: 11px; color: #333; }
 
+@page {
+  margin: .5in;
+  @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 9px system-ui, sans-serif; }
+}
 @media print {
   body > *:not(.shop-sheet-overlay) { display: none !important; }
   html, body { height: auto; background: #fff; }
   .shop-sheet-overlay { position: static; overflow: visible; background: #fff; }
-  .sheet-bar, .sheet-form-slot .btn, .sheet-form-slot summary::marker { display: none !important; }
+  .sheet-bar, .sheet-form-slot { display: none !important; }
+  .sheet-stock { display: block; }
   .sheet-page { padding: 0; }
-  .shop-sheet { max-width: none; padding: 0; box-shadow: none; }
-  .sheet-form-slot details > .section-body { display: block; }
-  .sheet-form-slot .field-head, .sheet-form-slot .field-label { color: #000; }
-  .sheet-form-slot input, .sheet-form-slot select { border: none; background: none; color: #000; padding: 0; appearance: none; }
-  .sheet-form-slot .board-card { border: 1px solid #888; break-inside: avoid; }
+  .shop-sheet { max-width: none; padding: 0; box-shadow: none; font-size: 11.5px; }
+  .shop-sheet h2 { margin: 14px 0 6px; font-size: 14px; }
+  .sheet-table th, .sheet-table td { padding: 2px 7px; }
+  .sheet-foot { margin-top: 14px; }
   .sheet-verdict.short, .sheet-shared.short { color: #000; }
   .sheet-errors { color: #000; border-color: #000; }
 }

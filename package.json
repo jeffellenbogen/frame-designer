@@ -1,6 +1,6 @@
 {
   "name": "frame-designer",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "scripts": {
     "test": "vitest run",
     "dev": "vite",
@@ -9,6 +9,7 @@
   "type": "module",
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
+    "jspdf": "^4.2.1",
     "three": "^0.187.0"
   },
   "devDependencies": {
