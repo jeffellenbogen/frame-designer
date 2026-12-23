@@ -1,4 +1,4 @@
-import type { Board } from '../model/types';
+import type { Board, Project } from '../model/types';
 import type { Leftover, PlannedStick } from '../calc/lumber';
 import { formatInches } from '../units';
 import { el } from './fields';
@@ -139,3 +139,21 @@ export function leftoverTable(root: HTMLElement, boards: Board[], leftovers: Lef
 
 /** "both frames", "all 5 frames". */
 export const allFrames = (n: number): string => (n === 2 ? 'both frames' : `all ${n} frames`);
+
+/** Boards, allowances and milling choices as compact tables: what paper and PDF show in place of the lumber form. */
+export function stockTables(project: Project): HTMLElement {
+  const root = el('div', 'sheet-stock');
+  root.dataset.region = 'stock';
+  if (project.boards.length) {
+    root.append(table(['Board', 'Nominal', 'Rough thickness', 'Width', 'Length', 'Count'], project.boards.map((b) => [
+      b.label, b.nominal === 'custom' ? 'Custom' : b.nominal, f(b.roughThickness), f(b.width), f(b.length), String(b.count),
+    ])));
+  }
+  const a = project.allowances;
+  root.append(
+    table(['Thickness allowance', 'Width per strip', 'Rip kerf', 'Length allowance', 'Saw kerf', 'End trim per end'],
+      [[a.thickness, a.widthPerStrip, a.ripKerf, a.length, a.sawKerf, a.endTrim].map((x) => formatInches(x))]),
+    el('p', 'sheet-note', `Milling: ${{ auto: 'auto orientation', face: 'face (flat)', edge: 'edge' }[project.orientation]}, ${project.sticks === 2 ? '2 sticks' : '1 stick'}.`),
+  );
+  return root;
+}

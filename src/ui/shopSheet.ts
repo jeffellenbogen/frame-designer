@@ -6,7 +6,8 @@ import { formatInches, formatSize } from '../units';
 import { APP_VERSION } from '../version';
 import { button, el, openOverlay } from './fields';
 import { renderLumberForm } from './lumberForm';
-import { allFrames, boardFigures, boardName, cap, f, kv, leftoverTable, sec, table } from './sheetParts';
+import { allFrames, boardFigures, boardName, cap, f, kv, leftoverTable, sec, stockTables, table } from './sheetParts';
+import { saveSheetPdf } from './sheetPdf';
 import { planAllFrames, renderAllFramesSheet } from './allFramesSheet';
 
 export { boardDiagramSvg } from './sheetParts';
@@ -145,14 +146,14 @@ export function renderShopSheet(project: Project, frame: FrameSpec, dims: FrameD
   const design = designWarnings(dims);
   design.dataset.region = 'design';
 
-  const s1 = el('section', 'sheet-section');
+  const s1 = el('section', 'sheet-section sheet-long');
   s1.append(el('h2', '', '1 Rough stock'));
   const slot = el('div', 'sheet-form-slot');
   slot.dataset.region = 'form';
   if (lumberForm) slot.append(lumberForm);
   const body = roughStockBody(project, lumber, shared);
   body.dataset.region = 's1-body';
-  s1.append(slot, body);
+  s1.append(slot, stockTables(project), body);
 
   const rest = restSections(project, frame, dims, cut, lumber);
   rest.dataset.region = 'rest';
@@ -207,7 +208,19 @@ export function openShopSheetView(deps: ShopSheetDeps): () => void {
   };
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && !isField(e.target)) close(); };
   const closeBtn = button('Close', close);
-  bar.append(button('Print', () => window.print(), 'btn btn-primary'), closeBtn);
+  const pdfBtn = button('Save PDF', async () => {
+    pdfBtn.disabled = true;
+    pdfBtn.textContent = 'Saving…';
+    const what = view === 'all' ? 'All frames' : frame.name || 'Untitled';
+    try {
+      await saveSheetPdf(sheet, `${project.name} - ${what}`);
+      pdfBtn.textContent = 'Save PDF';
+    } catch {
+      pdfBtn.textContent = "Couldn't save, try again";
+    }
+    pdfBtn.disabled = false;
+  }, 'btn btn-primary');
+  bar.append(pdfBtn, button('Print', () => window.print()), closeBtn);
 
   // With several frames, the sheet can also show all of them on the same boards.
   const several = project.frames.length > 1;
@@ -246,7 +259,6 @@ export function openShopSheetView(deps: ShopSheetDeps): () => void {
     seg.append(...views.map(({ b }) => b));
     bar.prepend(seg);
   }
-  form.querySelectorAll('details').forEach((d) => { d.open = true; }); // collapsed sections would not print
   const sheet = draw(form);
   const page = el('div', 'sheet-page');
   page.append(sheet);
